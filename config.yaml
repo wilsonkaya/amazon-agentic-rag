@@ -1,0 +1,11 @@
+pipeline:
+  raw_path: data/raw/amazon_pqa_masks.json
+  output_dir: data/processed
+
+  split:
+    seed: 42
+    # Fraction of eligible questions moved to the test set
+    test_fraction: 0.10
+    # Only products with at least this many questions contribute test questions,
+    # so the product still has other Q&A left in the index
+    min_questions_per_asin: 2
