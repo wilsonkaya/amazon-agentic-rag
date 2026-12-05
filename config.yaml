@@ -9,3 +9,23 @@ pipeline:
     # Only products with at least this many questions contribute test questions,
     # so the product still has other Q&A left in the index
     min_questions_per_asin: 2
+
+retrieval:
+  documents_path: data/processed/documents.jsonl
+  index_dir: data/index
+  collection: pqa_documents
+  # Qdrant server started with `docker compose up -d`; set to null to use embedded local mode instead
+  qdrant_url: http://localhost:6333
+
+  embedding:
+    model_name: BAAI/bge-small-en-v1.5
+    # bge models expect this instruction in front of queries (not documents)
+    query_prompt: "Represent this sentence for searching relevant passages: "
+    batch_size: 64
+    # null = auto (Apple GPU "mps" on Mac, else CUDA, else CPU)
+    device: null
+
+  # Candidates taken from each of BM25 and dense before fusing them in hybrid mode
+  candidate_pool: 50
+  # Reciprocal Rank Fusion constant; 60 is the standard value from the original paper
+  rrf_k: 60

@@ -23,6 +23,8 @@ htmlcov/
 # --- Data (large; recreate with the download + pipeline steps) ---
 data/raw/
 data/processed/
+data/index/
+data/qdrant_storage/
 
 # --- Vector store / model caches (later features) ---
 vector_store/

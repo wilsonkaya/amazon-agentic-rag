@@ -8,6 +8,7 @@ from typing import Dict, List, Tuple
 from src.pipeline.models import Product, Question, RawRecord
 
 _WHITESPACE = re.compile(r"\s+")
+_NON_WORD = re.compile(r"[\W_]+")
 
 
 def normalize_text(text: str) -> str:
@@ -15,8 +16,9 @@ def normalize_text(text: str) -> str:
     return _WHITESPACE.sub(" ", unicodedata.normalize("NFKC", text)).strip()
 
 
-def _dedupe_key(text: str) -> str:
-    return normalize_text(text).lower()
+def dedupe_key(text: str) -> str:
+    """Case, punctuation and spacing are ignored: "Does it work with 220-240 v ?" == "does it work with 220-240 V?"."""
+    return _NON_WORD.sub(" ", normalize_text(text).lower()).strip()
 
 
 @dataclass
@@ -97,7 +99,7 @@ def clean_records(records: List[RawRecord]) -> CleanResult:
             stats.dropped_no_answers += 1
             continue
 
-        key = (r.asin, _dedupe_key(q_text))
+        key = (r.asin, dedupe_key(q_text))
         if key in by_key:
             kept = by_key[key]
             stats.duplicates_merged += 1

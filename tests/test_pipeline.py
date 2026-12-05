@@ -1,10 +1,12 @@
 import json
+import random
 from pathlib import Path
 
 import pytest
 
-from src.pipeline.clean import clean_records, normalize_text
+from src.pipeline.clean import clean_records, dedupe_key, normalize_text
 from src.pipeline.load import load_records
+from src.pipeline.models import Question
 from src.pipeline.run import run_pipeline
 from src.pipeline.split import split_questions
 
@@ -60,6 +62,12 @@ def test_normalize_text():
     assert normalize_text("ＡＢＣ") == "ABC"
 
 
+def test_dedupe_key_ignores_case_punctuation_and_spacing():
+    assert dedupe_key("Does it work with 220-240 v ?") == dedupe_key("does it work with 220-240 V?")
+    assert dedupe_key("Is it anti fog.") == dedupe_key("is it anti fog")
+    assert dedupe_key("Does it fit a 10 year old?") != dedupe_key("Does it fit a 12 year old?")
+
+
 def test_duplicates_merged_and_empty_answers_dropped(raw_file):
     cleaned = clean_records(load_records(raw_file).records)
     a1 = [q for q in cleaned.questions if q.asin == "A1"]
@@ -92,6 +100,43 @@ def test_split_is_deterministic_and_keeps_products_covered(raw_file):
     index_asins = {q.asin for q in index_qs}
     assert {q.asin for q in test_qs} <= index_asins
 
+
+
+def _synthetic_questions(n_asins=2000, per_asin=5):
+    return [
+        Question(
+            question_id=f"q{a}-{i}",
+            asin=f"A{a}",
+            question_text=f"question {i}",
+            question_type="yes-no" if i % 2 else "WH",
+            answer_aggregated="yes" if i % 2 else "N/A",
+            answers=["answer"],
+        )
+        for a in range(n_asins)
+        for i in range(per_asin)
+    ]
+
+
+def test_split_does_not_move_questions_when_others_are_removed():
+    questions = _synthetic_questions()
+    _, test_before = split_questions(questions, test_fraction=0.1, min_questions_per_asin=2, seed=42)
+    removed = set(random.Random(0).sample([q.question_id for q in questions], 100))
+    kept = [q for q in questions if q.question_id not in removed]
+    _, test_after = split_questions(kept, test_fraction=0.1, min_questions_per_asin=2, seed=42)
+    assert {q.question_id for q in test_before} - removed == {q.question_id for q in test_after}
+
+
+def test_split_balances_question_types_and_keeps_one_per_product():
+    questions = _synthetic_questions()
+    _, test_qs = split_questions(questions, test_fraction=0.1, min_questions_per_asin=2, seed=42)
+    for qtype in ("yes-no", "WH"):
+        total = sum(q.question_type == qtype for q in questions)
+        held = sum(q.question_type == qtype for q in test_qs)
+        assert abs(held / total - 0.1) < 0.01
+
+    index_qs, _ = split_questions(questions, test_fraction=1.0, min_questions_per_asin=2, seed=42)
+    assert {q.asin for q in index_qs} == {q.asin for q in questions}
+    assert len(index_qs) == len({q.asin for q in questions})
 
 def test_no_leakage_and_one_product_doc_per_asin(raw_file, tmp_path):
     out = tmp_path / "out"

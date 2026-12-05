@@ -1,14 +1,23 @@
 """Hold out a test set of questions that will never be put in the index.
 
+Each question is placed by a hash of its own id, never by its position in the data,
+so adding or removing other questions does not move it between index and test.
+
 Only products with several questions contribute test questions, and every product
 keeps at least one question in the index, so a test question is always "a new question
 about a known product" -- the situation the system is built for.
 """
-import random
+import hashlib
 from collections import Counter, defaultdict
 from typing import Dict, List, Tuple
 
 from src.pipeline.models import EvalQuestion, Question
+
+
+def split_score(question_id: str, seed: int) -> float:
+    """A fixed pseudo-random number in [0, 1) for this question and seed."""
+    digest = hashlib.sha256(f"{seed}:{question_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") / 2**64
 
 
 def split_questions(
@@ -17,30 +26,20 @@ def split_questions(
     min_questions_per_asin: int,
     seed: int,
 ) -> Tuple[List[Question], List[Question]]:
-    """Return (index_questions, test_questions), stratified by question_type."""
+    """Return (index_questions, test_questions)."""
     per_asin = Counter(q.asin for q in questions)
-    eligible = [q for q in questions if per_asin[q.asin] >= min_questions_per_asin]
+    scores = {q.question_id: split_score(q.question_id, seed) for q in questions}
 
-    by_type: Dict[str, List[Question]] = defaultdict(list)
-    for q in sorted(eligible, key=lambda q: q.question_id):
-        by_type[q.question_type].append(q)
+    test_by_asin: Dict[str, List[Question]] = defaultdict(list)
+    for q in questions:
+        if per_asin[q.asin] >= min_questions_per_asin and scores[q.question_id] < test_fraction:
+            test_by_asin[q.asin].append(q)
 
-    rng = random.Random(seed)
-    remaining = dict(per_asin)
     test_ids = set()
-    for qtype in sorted(by_type):
-        pool = by_type[qtype]
-        rng.shuffle(pool)
-        target = round(len(pool) * test_fraction)
-        taken = 0
-        for q in pool:
-            if taken >= target:
-                break
-            if remaining[q.asin] <= 1:
-                continue
-            test_ids.add(q.question_id)
-            remaining[q.asin] -= 1
-            taken += 1
+    for asin, picked in test_by_asin.items():
+        if len(picked) == per_asin[asin]:
+            picked = sorted(picked, key=lambda q: scores[q.question_id])[:-1]
+        test_ids.update(q.question_id for q in picked)
 
     index_qs = [q for q in questions if q.question_id not in test_ids]
     test_qs = [q for q in questions if q.question_id in test_ids]
