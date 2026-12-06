@@ -90,19 +90,6 @@ def test_search_product_stays_on_one_product(retriever):
     assert results[0].id == "qa:1"
 
 
-def test_similar_products_ranks_closest_product_first(retriever):
-    neighbours = [asin for asin, _ in retriever.similar_products("A1", n=2)]
-    assert neighbours[0] == "A2"
-    assert "A1" not in neighbours
-
-
-def test_search_similar_products_returns_other_products_qa(retriever):
-    results = retriever.search_similar_products("does it fog my glasses", "A1", k=3, n_products=1)
-    assert results
-    assert all(r.asin == "A2" and r.doc_type == "qa" for r in results)
-    assert results[0].id == "qa:3"
-
-
 def test_from_config_rejects_a_stale_index(tmp_path):
     docs_path = tmp_path / "documents.jsonl"
     docs_path.write_text("\n".join(d.model_dump_json() for d in DOCS))

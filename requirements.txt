@@ -6,3 +6,5 @@ sentence-transformers>=5.0
 qdrant-client>=1.12
 bm25s>=0.2
 PyStemmer>=2.2
+openai>=3.0
+python-dotenv>=1.0

@@ -1,7 +1,7 @@
 """In-memory document store shared by the BM25 and dense indexes (row i = point id i)."""
 import json
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Union
+from typing import List, Optional, Sequence, Union
 
 import numpy as np
 
@@ -13,9 +13,6 @@ class DocumentStore:
         self.docs = docs
         self.asins = np.array([d.asin for d in docs])
         self.doc_types = np.array([d.doc_type for d in docs])
-        self._product_index: Dict[str, int] = {
-            d.asin: i for i, d in enumerate(docs) if d.doc_type == "product"
-        }
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "DocumentStore":
@@ -27,9 +24,6 @@ class DocumentStore:
 
     def __getitem__(self, i: int) -> Document:
         return self.docs[i]
-
-    def product_index(self, asin: str) -> Optional[int]:
-        return self._product_index.get(asin)
 
     def mask(
         self,

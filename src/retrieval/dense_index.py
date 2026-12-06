@@ -75,10 +75,6 @@ class DenseIndex:
     def count(self) -> int:
         return self.client.count(self.collection, exact=True).count
 
-    def vector(self, point_id: int) -> np.ndarray:
-        point = self.client.retrieve(self.collection, ids=[point_id], with_vectors=True)[0]
-        return np.asarray(point.vector, dtype=np.float32)
-
     def search(
         self, vector: np.ndarray, limit: int, query_filter: Optional[models.Filter] = None
     ) -> List[Tuple[int, float]]:

@@ -1,4 +1,4 @@
-"""Retriever: one entry point for BM25, dense and hybrid search, plus the two search scopes."""
+"""Retriever: one entry point for BM25, dense and hybrid search, scoped to one product."""
 import hashlib
 import json
 from pathlib import Path
@@ -132,25 +132,8 @@ class Retriever:
         return [self._result(i, score, rank) for rank, (i, score) in enumerate(ranked, start=1)]
 
     def search_product(self, question: str, asin: str, k: int = 5, mode: Mode = "hybrid") -> List[RetrievedDocument]:
-        """Scope 1: only the asked-about product's own documents."""
+        """Only the asked-about product's own documents: answers never come from another product."""
         return self.retrieve(question, k=k, mode=mode, asins=[asin])
-
-    def search_similar_products(
-        self, question: str, asin: str, k: int = 5, mode: Mode = "hybrid", n_products: int = 20
-    ) -> List[RetrievedDocument]:
-        """Scope 2: Q&A from the n most similar other products."""
-        similar = [a for a, _ in self.similar_products(asin, n_products)]
-        if not similar:
-            return []
-        return self.retrieve(question, k=k, mode=mode, asins=similar, doc_types=["qa"])
-
-    def similar_products(self, asin: str, n: int = 20) -> List[Tuple[str, float]]:
-        """Nearest other products, comparing their stored product-document vectors."""
-        idx = self.store.product_index(asin)
-        if idx is None:
-            return []
-        hits = self._dense_search(self.dense.vector(idx), n, exclude_asins=[asin], doc_types=["product"])
-        return [(self.store[i].asin, score) for i, score in hits]
 
     def _embed(self, query: str) -> np.ndarray:
         return self.embedder.encode_queries([query])[0]
