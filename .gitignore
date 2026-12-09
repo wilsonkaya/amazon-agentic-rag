@@ -26,6 +26,7 @@ data/processed/
 data/index/
 data/qdrant_storage/
 data/eval/
+data/generation/
 
 # --- Vector store / model caches (later features) ---
 vector_store/

@@ -14,8 +14,8 @@ The project is built one feature at a time. Each stage is measured against a hel
 |---|---|---|---|
 | 1 | **Data pipeline**: validation, cleaning, dedupe, labeled documents, leak-free test split | Data engineering for RAG | ✅ Done |
 | 2 | **Retrieval**: embeddings, vector store, hybrid search (BM25 + dense), metadata filters | Search fundamentals | ✅ Done |
-| 3 | **Evaluation (baseline)**: LLM relevance judge checked against human labels; Hit@k, MRR, nDCG with confidence intervals | Measuring instead of guessing | ⏳ In progress |
-| 4 | **Grounded generation**: citations, abstention ("not answered yet, the seller or buyers can answer"), question-type-aware answers, yes/no accuracy | Hallucination control | ⬜ |
+| 3 | **Evaluation (baseline)**: LLM relevance judge checked against human labels; Hit@k, MRR, nDCG with confidence intervals | Measuring instead of guessing | ✅ Done |
+| 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count, see results) |
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ⬜ |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Agents | ⬜ |
 | 7 | **Serving**: FastAPI + streaming + simple UI | Productionizing | ⬜ |
@@ -141,7 +141,7 @@ test question ──► rank: 3 modes, own product, top 10 ──► pool unique
   - Judgments are cached by `(question_id, doc_id)`, so a new method (such as a reranker) only pays for documents nobody has judged yet.
 - **An independent judge.**
   - The embedding model can't grade itself: by definition its closest result would always be "right", and dense search would always win.
-  - The judge is an OpenAI model (`gpt-6-luna`) behind a small `Judge` interface. Answers will be generated with Claude in feature 4, so a different model family judges retrieval, which avoids a model favoring text that looks like its own.
+  - The judge is an OpenAI model (`gpt-6-luna`) behind a small `Judge` interface. Feature 4 generates answers with the same affordable model, so its abstention scores use these retrieval labels (made before any answer existed) and its faithfulness is checked by a human rather than by the same model.
   - The judge sees the question, the product and one document, but not the real customer answer, so it judges usefulness rather than agreement with one person.
 - **The judge is checked, not trusted.**
   - Two hand-labeled sets (`src.evaluation.label`), compared with the judge using Cohen's kappa and a confusion matrix:
@@ -184,6 +184,105 @@ test question ──► rank: 3 modes, own product, top 10 ──► pool unique
 
 ---
 
+## Feature 4: Grounded generation
+
+The model answers a shopper question **only from the 5 documents** hybrid search returns for that product. If they don't answer it, the shopper sees **"No answer yet."**, a fixed text written by the code, never by the model.
+
+```
+question ──► search_product (hybrid, top 5) ──► gpt-6-luna, strict JSON ──► guard ──┬─► answer [cited ids]
+                                                {main_question_settled, status,     └─► "No answer yet."
+                                                 answer, cited_doc_ids, yes_no}
+```
+
+Showcase product, LED mask B01MDK70V9:
+
+```
+$ python -m src.generation.run ask B01MDK70V9 "Is this covered by FSA?"
+No answer yet.
+
+$ python -m src.generation.run ask B01MDK70V9 "Is this FDA approved?"
+There are different opinions: some answers state that the product is FDA approved, while others say they
+do not think it is approved. Another answer says LED masks are FDA cleared rather than FDA approved.
+[qa:Tx1QAEJ5BIP1PZG, qa:Tx2X82D6OFIIEML, qa:Tx20ZK7LD8JZYCL, qa:Tx36SDSFG9V5NUT]
+yes/no: mixed
+
+$ python -m src.generation.run ask B01MDK70V9 "How many LED lights are in the mask?"
+The mask is described as having 150 LED lights. One answer gives a breakdown of 77 across the forehead
+and 36 on each side of the face, which totals 149. [qa:TxBA5DGQOY7425, qa:Tx2P8SIVB1695CF]
+```
+
+### Key design decisions
+
+- **Never invent.** The prompt allows only facts stated in the documents. Partial, hedged or merely related information is not an answer.
+- **Decide first, then write.** The model's first JSON field is `main_question_settled`: do the documents settle the main thing asked? "Fits adults" doesn't settle "does it fit a child?". If not settled, the reply is "No answer yet.", whatever the model writes after it.
+- **Conflicts are shown, not resolved.** When answers disagree, the reply says there are different opinions and gives each side; the yes/no label becomes `mixed`.
+- **Plain answers.** 2–4 sentences, facts stated directly, without "the seller says" or "a buyer says".
+- **A code guard after the model.** An answer that isn't settled, is empty, cites nothing, or cites a document the model wasn't given becomes "No answer yet.".
+- **Cached per prompt version** (`data/generation/answers_v1.jsonl`), and regenerated if search returns different documents.
+
+### How it is measured
+
+- **Ground truth from feature 3, made before any answer existed:** a question is answerable *for the model* if one of its 5 documents was judged "answers it". Search misses (an answer exists, but not in the top 5) are counted against the system, not the model.
+
+| | Answer in its 5 documents | No answer in its 5 documents |
+|---|---|---|
+| **Model answered** | correct answer | **false answer** (the worst error) |
+| **"No answer yet."** | missed answer | correct abstention |
+
+- **Targets, fixed before the first run:** false answers ≤ 5%, missed answers ≤ 15%, fake citations 0, invented details 0 (human check).
+- **No overfitting:** the prompt is tuned only on the **dev** set (pilot questions of other products, 173). The **showcase** set (the LED mask's 27) is run once and checked by hand for invented details and missed conflicts. The **test** set (~4,100 other test questions) is run once at the end through the Batch API.
+- **Cost:** about $0.002 per 10 answers at medium reasoning effort; the whole test set cost $0.38 through the Batch API, plus $0.69 to judge its documents.
+
+### Results
+
+**Prompt tuning on dev** (173 questions, at most 3 versions, each read by hand before the next):
+
+| Prompt | Change | False answers | Missed answers | What reading the mistakes showed |
+|---|---|---|---|---|
+| v1 | rules above, low reasoning effort | 6.3% | 11.3% | details filled in beyond the documents |
+| v2 | "answer whenever the documents support it" | 11.7% | 3.2% | hedged half-answers ("the documents don't say…") marked as answers |
+| **v3** | decide `main_question_settled` first, code guard, medium effort | **5.4%** [2.5–11.3] | **14.5%** [7.8–25.3] | 4 of the 6 false answers were judge errors |
+
+**Showcase, LED mask** (27 questions, run once with v3, every answer checked by hand):
+
+| | Judge | Human check |
+|---|---|---|
+| Answers supported by their documents | 12 of 13 | **13 of 13** |
+| "No answer yet." correct | 12 of 14 | **14 of 14** |
+| Invented details / missed conflicts | n/a | **0 / 0** |
+
+**Test** (4,129 questions, run once with v3, never used for tuning):
+
+| | Answer in its 5 documents | No answer in its 5 documents |
+|---|---|---|
+| **Model answered** | 1,256 | 176 |
+| **"No answer yet."** | 277 | 2,420 |
+
+| Target | Judge's count | 95% interval | Limit | |
+|---|---|---|---|---|
+| False answers | 6.8% | 5.9–7.8% | 5% | ❌ |
+| Missed answers | 18.1% | 16.2–20.1% | 15% | ❌ |
+| Fake citations | 1 of 4,129 | | 0 | ❌ caught by the guard, never shown |
+
+Yes/no accuracy against the dataset's labels: 86% (260 of 302 decided).
+
+**How far to trust the test numbers.** They are the judge's count, and the judge is known to be too strict on implied answers (feature 3). Every time a person read its "mistakes", most were the judge's:
+
+- Dev: 4 of 6 "false answers" were supported.
+- Showcase: the human check found 0 errors where the judge counted 3.
+- Test, 15 random "false" and 15 random "missed" read by the developer: about 4 and 6 were real.
+
+Scaled up, that suggests about 2% false and 7–11% missed answers, inside the targets. That estimate is the developer's reading of 30 examples, not an independent check, so the judge's numbers above are the reported result.
+
+A blind, stratified human check is ready but not done: `check sample --set test` drew a fixed 60 answers (15 from each cell of the matrix, labels hidden), and `check report --set test` weights them back to the whole set with a 95% interval.
+
+**Real mistakes seen, left for the next version** (the test set is not used to change the prompt):
+
+- Filling a gap with a plausible detail: "no filter pouch" taken from a spam link, "so the rest of the product isn't contaminated" added to a spatula answer.
+- Too cautious on fit and age questions: "No answer yet." when a document said a 9-year-old wore it, or that it is "not sticky".
+
+---
+
 ## Quickstart
 
 ```bash
@@ -215,6 +314,19 @@ docker compose up -d
 .venv/bin/python -m src.evaluation.label label --asin B01MDK70V9   # held-out set: one product's questions
 .venv/bin/python -m src.evaluation.label agree --asin B01MDK70V9 --adjudicated
 .venv/bin/python -m src.evaluation.run score --pilot
+
+# 8. Grounded generation (same OPENAI_API_KEY; Qdrant running)
+.venv/bin/python -m src.generation.run ask B01MDK70V9 "Do I need goggles?"
+.venv/bin/python -m src.generation.run generate --set dev       # tune the prompt on this set only
+.venv/bin/python -m src.generation.run score --set dev
+.venv/bin/python -m src.generation.run show --set dev --only false_answer
+.venv/bin/python -m src.generation.run generate --set showcase  # once, with the final prompt
+.venv/bin/python -m src.generation.check label --set showcase   # read each answer yourself
+.venv/bin/python -m src.generation.run generate --set test --batch && .venv/bin/python -m src.generation.run collect
+.venv/bin/python -m src.generation.run judge-context --set test --batch   # ground truth for the test set
+.venv/bin/python -m src.evaluation.run collect && .venv/bin/python -m src.generation.run score --set test
+.venv/bin/python -m src.generation.check sample --set test      # optional: blind human check of 60 answers
+.venv/bin/python -m src.generation.check label --set test && .venv/bin/python -m src.generation.check report --set test
 ```
 
 ```python
@@ -232,7 +344,7 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 ## Project structure
 
 ```
-├── config.yaml              # pipeline + retrieval settings
+├── config.yaml              # pipeline, retrieval, evaluation and generation settings
 ├── docker-compose.yml       # Qdrant server (pinned version, localhost only, persistent volume)
 ├── src/pipeline/
 │   ├── models.py            # Pydantic schemas: RawRecord, Product, Question, Document, EvalQuestion
@@ -255,13 +367,18 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── metrics.py           # Hit@k, MRR, nDCG, bootstrap CI, Cohen's kappa
 │   ├── label.py             # CLI: human labels + agreement with the judge
 │   └── run.py               # CLI: rank, judge, collect, score
+├── src/generation/
+│   ├── generate.py          # prompt, strict JSON schema, citation guard, answer cache
+│   ├── run.py               # CLI: generate, collect, judge-context, score, show, ask
+│   └── check.py             # CLI: human check of answers; stratified test sample weighted back to the whole set
 ├── tests/
 │   ├── test_pipeline.py     # dedupe, product resolution, determinism, leakage
 │   ├── test_retrieval.py    # modes, filters, product scope, RRF, stale-index check
-│   └── test_evaluation.py   # metrics, judgment cache, scoring, human sample (no API calls)
+│   ├── test_evaluation.py   # metrics, judgment cache, scoring, human sample (no API calls)
+│   └── test_generation.py   # citation guard, answer cache, abstention scoring, check screen (no API calls)
 └── data/                    # raw, processed, index and Qdrant storage (git-ignored)
 ```
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers · Qdrant (Docker) · bm25s · OpenAI (relevance judge). More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation). More tools will be added with each feature.
