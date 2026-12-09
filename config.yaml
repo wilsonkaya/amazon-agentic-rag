@@ -30,6 +30,23 @@ retrieval:
   # Reciprocal Rank Fusion constant; 60 is the standard value from the original paper
   rrf_k: 60
 
+  # Cross-encoders re-scoring the hybrid top `candidates` (feature 5); chosen on the pilot, confirmed on test
+  rerank:
+    candidates: 20
+    # inputs longer than this many tokens (question + document) are cut
+    max_length: 512
+    batch_size: 32
+    models:
+      base: BAAI/bge-reranker-base
+      m3: BAAI/bge-reranker-v2-m3
+    # Decision rules agreed before the first run
+    rules:
+      # adopt a reranker only if its MRR@10 gain over hybrid has a 95% interval above 0
+      metric: mrr@10
+      # added seconds per question, measured per question
+      latency_median: 0.5
+      latency_p95: 1.0
+
 evaluation:
   questions_path: data/processed/eval_questions.jsonl
   dir: data/eval
@@ -54,6 +71,8 @@ generation:
   dir: data/generation
   k: 5
   mode: hybrid
+  # null = hybrid only; a name from retrieval.rerank.models re-ranks the hybrid top candidates first
+  rerank: null
   model: gpt-6-luna
   # medium since prompt v3: low effort wrote hedged half-answers instead of abstaining
   reasoning_effort: medium

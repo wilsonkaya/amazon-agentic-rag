@@ -157,6 +157,11 @@ def display(record: Dict[str, Any]) -> str:
     return f"{record['answer']} [{', '.join(record['cited_doc_ids'])}]"
 
 
+def run_tag(cfg: Dict[str, Any]) -> str:
+    """Prompt version, plus the reranker when one is used, so each setup keeps its own answers and results."""
+    return f"{PROMPT_VERSION}_rerank-{cfg['rerank']}" if cfg.get("rerank") else PROMPT_VERSION
+
+
 def answers_path(gen_dir: Path, version: str = PROMPT_VERSION) -> Path:
     return Path(gen_dir) / f"answers_{version}.jsonl"
 

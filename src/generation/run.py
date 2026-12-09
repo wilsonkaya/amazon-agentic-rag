@@ -24,9 +24,10 @@ from src.evaluation.judge import JudgeItem, JudgmentCache, judge_missing, judgme
 from src.evaluation.pool import load_questions, pilot_questions, read_jsonl
 from src.evaluation.run import _cost, _judge, product_titles
 from src.generation.generate import (
-    PROMPT_VERSION, AnswerCache, AnswerItem, answers_path, display, finalize, make_generator,
+    PROMPT_VERSION, AnswerCache, AnswerItem, answers_path, display, finalize, make_generator, run_tag,
 )
 from src.pipeline.models import EvalQuestion
+from src.retrieval.reranker import Reranker, load_reranker
 from src.retrieval.retriever import Retriever
 from src.retrieval.store import DocumentStore
 
@@ -49,22 +50,29 @@ def question_set(eval_cfg: Dict[str, Any], name: str) -> List[EvalQuestion]:
 
 
 def build_item(retriever: Retriever, titles: Dict[str, str], asin: str, question_id: str, question: str,
-               k: int, mode: str) -> AnswerItem:
-    docs = retriever.search_product(question, asin, k=k, mode=mode)
+               k: int, mode: str, reranker: Optional[Reranker] = None, candidates: int = 20) -> AnswerItem:
+    docs = retriever.search_product(question, asin, k=k, mode=mode, reranker=reranker, candidates=candidates)
     return AnswerItem(question_id=question_id, product=titles.get(asin, asin), question=question,
                       docs=[(d.id, d.text) for d in docs])
 
 
-def _items(cfg: Dict[str, Any], retrieval_cfg: Dict[str, Any], questions: List[EvalQuestion]) -> List[AnswerItem]:
+def _search(cfg: Dict[str, Any], retrieval_cfg: Dict[str, Any]):
     retriever = Retriever.from_config(retrieval_cfg)
+    reranker = load_reranker(retrieval_cfg, cfg["rerank"]) if cfg.get("rerank") else None
+    return retriever, reranker, retrieval_cfg.get("rerank", {}).get("candidates", 20)
+
+
+def _items(cfg: Dict[str, Any], retrieval_cfg: Dict[str, Any], questions: List[EvalQuestion]) -> List[AnswerItem]:
+    retriever, reranker, candidates = _search(cfg, retrieval_cfg)
     titles = product_titles(retriever.store)
-    return [build_item(retriever, titles, q.asin, q.question_id, q.question_text, cfg["k"], cfg["mode"])
+    return [build_item(retriever, titles, q.asin, q.question_id, q.question_text, cfg["k"], cfg["mode"],
+                       reranker, candidates)
             for q in questions]
 
 
 def cmd_generate(cfg, eval_cfg, retrieval_cfg, name: str, batch: bool, limit: int) -> None:
     gen_dir = Path(cfg["dir"])
-    cache = AnswerCache(answers_path(gen_dir))
+    cache = AnswerCache(answers_path(gen_dir, run_tag(cfg)))
     items = [i for i in _items(cfg, retrieval_cfg, question_set(eval_cfg, name)) if not cache.is_current(i)]
     if limit:
         items = items[:limit]
@@ -85,9 +93,9 @@ def cmd_generate(cfg, eval_cfg, retrieval_cfg, name: str, batch: bool, limit: in
         return
     batches_file = gen_dir / "batches.json"
     batches = json.loads(batches_file.read_text()) if batches_file.exists() else []
-    path = gen_dir / "batch_inputs" / f"answers_{PROMPT_VERSION}_{int(time.time())}.jsonl"
+    path = gen_dir / "batch_inputs" / f"answers_{run_tag(cfg)}_{int(time.time())}.jsonl"
     batch_id = gen.submit_batch(items, path)
-    batches.append({"id": batch_id, "n": len(items), "prompt": PROMPT_VERSION, "collected": False,
+    batches.append({"id": batch_id, "n": len(items), "prompt": PROMPT_VERSION, "tag": run_tag(cfg), "collected": False,
                     "created": int(time.time()), "contexts": contexts})
     batches_file.write_text(json.dumps(batches))
     logger.info("Submitted batch %s with %d requests", batch_id, len(items))
@@ -103,8 +111,9 @@ def cmd_collect(cfg, eval_cfg) -> None:
     for b in batches:
         if b["collected"]:
             continue
-        if b["prompt"] != PROMPT_VERSION:
-            logger.warning("Batch %s used prompt %s, current is %s: skipped", b["id"], b["prompt"], PROMPT_VERSION)
+        if b.get("tag", b["prompt"]) != run_tag(cfg):
+            logger.warning("Batch %s is for %s, current setup is %s: skipped", b["id"], b.get("tag", b["prompt"]),
+                           run_tag(cfg))
             continue
         status = gen.batch_status(b["id"])
         logger.info("Batch %s: %s (%s/%s done)", b["id"], status.status,
@@ -112,7 +121,7 @@ def cmd_collect(cfg, eval_cfg) -> None:
         if status.status not in ("completed", "expired", "cancelled", "failed"):
             continue
         results, errors = gen.collect_batch(b["id"])
-        AnswerCache(answers_path(gen_dir)).add(results, b["contexts"], gen.name)
+        AnswerCache(answers_path(gen_dir, run_tag(cfg))).add(results, b["contexts"], gen.name)
         b.update(collected=True, answered=len(results), errors=len(errors), status=status.status)
         logger.info("Stored %d answers, %d errors (rerun 'generate' to retry them)", len(results), len(errors))
     batches_file.write_text(json.dumps(batches))
@@ -213,13 +222,13 @@ def _pools(eval_cfg) -> Dict[str, Set[str]]:
 
 
 def cmd_score(cfg, eval_cfg, name: str) -> Dict[str, Any]:
-    cache = AnswerCache(answers_path(Path(cfg["dir"])))
+    cache = AnswerCache(answers_path(Path(cfg["dir"]), run_tag(cfg)))
     judgments = JudgmentCache(judgments_path(Path(eval_cfg["dir"])))
     questions = question_set(eval_cfg, name)
     pools = _pools(eval_cfg) if name != "test" else None
     result = score(cache.data, questions, lambda qid, d: judgments.label((qid, d)), pools, cfg["targets"])
     result["set"] = name
-    out = Path(cfg["dir"]) / f"results_{name}_{PROMPT_VERSION}.json"
+    out = Path(cfg["dir"]) / f"results_{name}_{run_tag(cfg)}.json"
     out.write_text(json.dumps(result, indent=2))
     print_result(result)
     return result
@@ -256,7 +265,7 @@ def print_result(r: Dict[str, Any]) -> None:
 
 def cmd_judge_context(cfg, eval_cfg, retrieval_cfg, name: str, batch: bool) -> None:
     """Relevance-judge the documents the model saw, where feature 3 hasn't (the test set): the ground truth."""
-    cache = AnswerCache(answers_path(Path(cfg["dir"])))
+    cache = AnswerCache(answers_path(Path(cfg["dir"]), run_tag(cfg)))
     judgments = JudgmentCache(judgments_path(Path(eval_cfg["dir"])))
     store = DocumentStore.load(retrieval_cfg["documents_path"])
     docs, titles = {d.id: d for d in store.docs}, product_titles(store)
@@ -285,8 +294,8 @@ def cmd_judge_context(cfg, eval_cfg, retrieval_cfg, name: str, batch: bool) -> N
 
 
 def cmd_show(cfg, eval_cfg, retrieval_cfg, name: str, only: Optional[str]) -> None:
-    cache = AnswerCache(answers_path(Path(cfg["dir"])))
-    results_file = Path(cfg["dir"]) / f"results_{name}_{PROMPT_VERSION}.json"
+    cache = AnswerCache(answers_path(Path(cfg["dir"]), run_tag(cfg)))
+    results_file = Path(cfg["dir"]) / f"results_{name}_{run_tag(cfg)}.json"
     wanted = None
     if only:
         if not results_file.exists():
@@ -307,8 +316,9 @@ def cmd_show(cfg, eval_cfg, retrieval_cfg, name: str, only: Optional[str]) -> No
 
 
 def cmd_ask(cfg, retrieval_cfg, asin: str, question: str) -> None:
-    retriever = Retriever.from_config(retrieval_cfg)
-    item = build_item(retriever, product_titles(retriever.store), asin, "ask", question, cfg["k"], cfg["mode"])
+    retriever, reranker, candidates = _search(cfg, retrieval_cfg)
+    item = build_item(retriever, product_titles(retriever.store), asin, "ask", question, cfg["k"], cfg["mode"],
+                      reranker, candidates)
     if not item.docs:
         print(f"No documents for {asin}.")
         return

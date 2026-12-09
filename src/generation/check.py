@@ -18,7 +18,7 @@ import yaml
 from src.evaluation.judge import JudgmentCache, judgments_path
 from src.evaluation.pool import read_jsonl
 from src.evaluation.run import product_titles
-from src.generation.generate import PROMPT_VERSION, AnswerCache, answers_path, display
+from src.generation.generate import PROMPT_VERSION, AnswerCache, answers_path, display, run_tag
 from src.generation.run import _truth, judge_cell, question_set
 from src.retrieval.store import DocumentStore
 
@@ -51,12 +51,12 @@ def format_answer(position: str, product: str, question: str, record: Dict, docs
     return "\n".join(lines)
 
 
-def _check_path(gen_dir: Path, name: str) -> Path:
-    return gen_dir / f"human_check_{name}_{PROMPT_VERSION}.jsonl"
+def _check_path(gen_dir: Path, name: str, tag: str = PROMPT_VERSION) -> Path:
+    return gen_dir / f"human_check_{name}_{tag}.jsonl"
 
 
-def _sample_path(gen_dir: Path, name: str) -> Path:
-    return gen_dir / f"human_sample_{name}_{PROMPT_VERSION}.json"
+def _sample_path(gen_dir: Path, name: str, tag: str = PROMPT_VERSION) -> Path:
+    return gen_dir / f"human_sample_{name}_{tag}.json"
 
 
 def stratified_sample(cells: Dict[str, str], per_cell: int, seed: int) -> List[Tuple[str, str]]:
@@ -72,10 +72,10 @@ def stratified_sample(cells: Dict[str, str], per_cell: int, seed: int) -> List[T
 
 def cmd_sample(cfg: Dict, eval_cfg: Dict, name: str, per_cell: int) -> None:
     gen_dir = Path(cfg["dir"])
-    out = _sample_path(gen_dir, name)
+    out = _sample_path(gen_dir, name, run_tag(cfg))
     if out.exists():
         raise SystemExit(f"{out} already exists: the sample is fixed once drawn.")
-    cache = AnswerCache(answers_path(gen_dir))
+    cache = AnswerCache(answers_path(gen_dir, run_tag(cfg)))
     judgments = JudgmentCache(judgments_path(Path(eval_cfg["dir"])))
     cells = {}
     for q in question_set(eval_cfg, name):
@@ -93,13 +93,13 @@ def cmd_sample(cfg: Dict, eval_cfg: Dict, name: str, per_cell: int) -> None:
 
 def cmd_label(cfg: Dict, eval_cfg: Dict, retrieval_cfg: Dict, name: str) -> None:
     gen_dir = Path(cfg["dir"])
-    cache = AnswerCache(answers_path(gen_dir))
-    out = _check_path(gen_dir, name)
+    cache = AnswerCache(answers_path(gen_dir, run_tag(cfg)))
+    out = _check_path(gen_dir, name, run_tag(cfg))
     done = {r["question_id"] for r in read_jsonl(out)}
     store = DocumentStore.load(retrieval_cfg["documents_path"])
     docs, titles = {d.id: d.text for d in store.docs}, product_titles(store)
     questions = [q for q in question_set(eval_cfg, name) if q.question_id in cache.data]
-    sample = _sample_path(gen_dir, name)
+    sample = _sample_path(gen_dir, name, run_tag(cfg))
     if name == "test":
         if not sample.exists():
             raise SystemExit("The test set is checked on a sample. Run first: python -m src.generation.check sample --set test")
@@ -172,8 +172,9 @@ def judge_agreement(by_cell: Dict[str, List[str]]) -> Dict[str, Tuple[int, int]]
     return {c: (sum(v in HUMAN_SAYS_JUDGE_RIGHT[c] for v in vs), len(vs)) for c, vs in by_cell.items()}
 
 
-def _report_sample(gen_dir: Path, name: str, verdicts: List[Dict], targets: Dict) -> Dict:
-    sample = json.loads(_sample_path(gen_dir, name).read_text())
+def _report_sample(gen_dir: Path, name: str, verdicts: List[Dict], cfg: Dict) -> Dict:
+    targets = cfg["targets"]
+    sample = json.loads(_sample_path(gen_dir, name, run_tag(cfg)).read_text())
     cell_of = {x["question_id"]: x["judge_cell"] for x in sample["questions"]}
     by_cell = {c: [v["verdict"] for v in verdicts if cell_of.get(v["question_id"]) == c] for c in CELLS}
     rates = estimate(sample["cell_sizes"], by_cell)
@@ -195,20 +196,20 @@ def _report_sample(gen_dir: Path, name: str, verdicts: List[Dict], targets: Dict
 
 def cmd_report(cfg: Dict, name: str) -> None:
     gen_dir = Path(cfg["dir"])
-    verdicts = read_jsonl(_check_path(gen_dir, name))
+    verdicts = read_jsonl(_check_path(gen_dir, name, run_tag(cfg)))
     if not verdicts:
         raise SystemExit(f"No verdicts yet. Run: python -m src.generation.check label --set {name}")
     result = summarize(verdicts)
-    sampled = _sample_path(gen_dir, name).exists()
+    sampled = _sample_path(gen_dir, name, run_tag(cfg)).exists()
     target = "" if sampled else f" (target 0: {'PASS' if result['invented_target_met'] else 'FAIL'})"
-    print(f"{result['n']} answers checked (prompt {PROMPT_VERSION}, set {name})")
+    print(f"{result['n']} answers checked ({run_tag(cfg)}, set {name})")
     print(f"  answered: {result['answered_checked']}  supported {result.get('supported', 0)}, "
           f"invented {result.get('invented', 0)}{target}, missed conflict {result.get('missed_conflict', 0)}")
     print(f"  'No answer yet.': right {result.get('right_abstention', 0)}, wrong {result.get('missed_answer', 0)}")
     if sampled:
         print()
-        result.update(_report_sample(gen_dir, name, verdicts, cfg["targets"]))
-    (gen_dir / f"human_check_{name}_{PROMPT_VERSION}_summary.json").write_text(json.dumps(result, indent=2))
+        result.update(_report_sample(gen_dir, name, verdicts, cfg))
+    (gen_dir / f"human_check_{name}_{run_tag(cfg)}_summary.json").write_text(json.dumps(result, indent=2))
 
 
 def main() -> None:

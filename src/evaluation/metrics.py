@@ -98,3 +98,18 @@ def group_by(rows: List[Dict], key: Callable[[Dict], str]) -> Dict[str, List[Dic
     for r in rows:
         groups.setdefault(key(r), []).append(r)
     return groups
+
+
+def paired_bootstrap(
+    a: Sequence[float], b: Sequence[float], n_resamples: int = 1000, seed: int = 42, alpha: float = 0.05
+) -> Dict[str, float]:
+    """Mean of b - a over the same questions, with a percentile interval from resampling questions."""
+    if len(a) != len(b):
+        raise ValueError("Paired lists must have the same length")
+    diff = np.asarray(b, dtype=float) - np.asarray(a, dtype=float)
+    if len(diff) == 0:
+        return {"diff": float("nan"), "ci_low": float("nan"), "ci_high": float("nan")}
+    rng = np.random.default_rng(seed)
+    means = diff[rng.integers(0, len(diff), size=(n_resamples, len(diff)))].mean(axis=1)
+    return {"diff": float(diff.mean()), "ci_low": float(np.quantile(means, alpha / 2)),
+            "ci_high": float(np.quantile(means, 1 - alpha / 2))}

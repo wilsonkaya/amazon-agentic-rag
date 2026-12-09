@@ -16,7 +16,7 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 2 | **Retrieval**: embeddings, vector store, hybrid search (BM25 + dense), metadata filters | Search fundamentals | ✅ Done |
 | 3 | **Evaluation (baseline)**: LLM relevance judge checked against human labels; Hit@k, MRR, nDCG with confidence intervals | Measuring instead of guessing | ✅ Done |
 | 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count, see results) |
-| 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ⬜ |
+| 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Agents | ⬜ |
 | 7 | **Serving**: FastAPI + streaming + simple UI | Productionizing | ⬜ |
 | 8 | **Observability**: tracing, latency, token cost | Operating LLM systems | ⬜ |
@@ -283,6 +283,62 @@ A blind, stratified human check is ready but not done: `check sample --set test`
 
 ---
 
+## Feature 5: Reranking
+
+A **cross-encoder** reads the question and one document *together* and scores how well the document answers it. That is sharper than the embeddings, which encode question and document separately, but too slow to scan a whole product. So it re-scores only the hybrid top 20:
+
+```
+hybrid search (fast, rough) ──► top 20 candidates ──► cross-encoder re-scores each ──► new top k ──► answering model
+```
+
+**Result: the bigger reranker improves the top ranks, but it is not adopted.** It adds about half a second per answer while the answering model sees almost the same information, so plain hybrid stays. The reranker is in the code, switched off (`generation.rerank: null`).
+
+### Key design decisions (fixed before the first run)
+
+- **Two local models:** A = `BAAI/bge-reranker-base` (small, English), B = `BAAI/bge-reranker-v2-m3` (bigger, multilingual; the data has some Spanish questions). An OpenAI reranker was ruled out: a paid call per candidate, and the same model family that grades the results.
+- **20 candidates.** That covers every document of the product for 70% of questions. 35% of questions are on products with 5 documents or fewer, where reranking can only change the order, never what the answering model sees.
+- **Adopt a reranker only if its MRR@10 gain over hybrid is clearly above 0** (paired bootstrap: per-question difference, 95% interval above 0). B beats A only if its gain over A is also clear; otherwise A, which is faster.
+- **Speed budget:** at most +0.5 s per question at the median and +1.0 s at p95, otherwise not adopted.
+- **5 → 3 documents** only if the winner's Hit@3 is in line with hybrid's Hit@5 (95% intervals overlap).
+- **Pilot chooses, test confirms once.** Same hybrid top-20 candidates for every system, judged with the feature 3 judge (618 new pairs, $0.05).
+
+### Results
+
+Pilot, 80 answerable questions (of 200), 95% intervals:
+
+| System | Hit@1 | Hit@3 | Hit@5 | MRR@10 | nDCG@10 |
+|---|---|---|---|---|---|
+| Hybrid | 0.60 | 0.86 | 0.95 | 0.746 | 0.78 |
+| + A, bge-reranker-base | 0.61 | 0.93 | 0.95 | 0.763 | 0.82 |
+| + B, bge-reranker-v2-m3 | **0.70** | **0.94** | **0.96** | **0.823** | **0.87** |
+
+| | MRR@10 gain over hybrid (paired) | Added time, median / p95 | Verdict |
+|---|---|---|---|
+| A | +0.017 [−0.041, +0.079] | 0.16 s / 0.32 s | not clearly better |
+| B | +0.078 [+0.017, +0.136] | 0.45 s / 1.05 s | better, but over the p95 budget |
+
+- **Recall@20 = 80 of 80:** every answerable question had an answer among the candidates, so the reranker's ceiling was never the limit.
+- **Hit@5 barely moves** (0.95 → 0.96): hybrid already put an answer in the top 5 for 95% of answerable questions, and a reranker only re-orders the same candidates. The gain is at the top: Hit@1 0.60 → 0.70, mostly on products with 6–20 Q&A (MRR 0.67 → 0.83).
+- 62 of 2,509 question-document inputs (2.5%) were longer than 512 tokens and were cut.
+
+**End to end, question to finished answer** (40 dev questions, one at a time, the two setups alternating; prompt v3, gpt-6-luna):
+
+| Per question | Hybrid, top 5 | B, top 20 → top 3 |
+|---|---|---|
+| Search | 0.03 s | 0.45 s |
+| Answering model | 1.25 s | 1.22 s |
+| **Total, median** | **1.29 s** | **1.80 s (+40%)** |
+| Total, p95 | 2.64 s | 3.09 s |
+| Input tokens | 1,191 | 1,093 (−8%) |
+
+Sending 3 documents instead of 5 saves only 8% of input tokens: most of each request is the fixed instructions, and many products have fewer than 5 documents anyway. The answering time doesn't change.
+
+**Decision: keep hybrid with 5 documents.** By the pre-set rules no reranker qualified: A isn't clearly better, B breaks the speed budget. The end-to-end timing confirms it: +0.5 s per answer for a sharper order of documents the model mostly sees anyway. With no winner, the test-set confirmation run was not needed.
+
+When reranking would be worth revisiting: products with many more Q&A than this dataset (here the median product has 2 documents), faster hardware than a laptop, or a smaller first stage that sends fewer candidates.
+
+---
+
 ## Quickstart
 
 ```bash
@@ -327,6 +383,11 @@ docker compose up -d
 .venv/bin/python -m src.evaluation.run collect && .venv/bin/python -m src.generation.run score --set test
 .venv/bin/python -m src.generation.check sample --set test      # optional: blind human check of 60 answers
 .venv/bin/python -m src.generation.check label --set test && .venv/bin/python -m src.generation.check report --set test
+
+# 9. Reranking comparison (downloads two cross-encoders, ~3 GB)
+.venv/bin/python -m src.evaluation.run rank --pilot --rerank    # hybrid top 20, re-ordered by each reranker
+.venv/bin/python -m src.evaluation.run judge --pilot --rerank   # only candidates nobody has judged yet
+.venv/bin/python -m src.evaluation.run score --pilot --rerank   # paired gains, latency, the pre-set decision rules
 ```
 
 ```python
@@ -359,14 +420,15 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── bm25_index.py        # keyword search
 │   ├── dense_index.py       # Qdrant vector search with filters
 │   ├── fusion.py            # Reciprocal Rank Fusion
-│   ├── retriever.py         # bm25 / dense / hybrid modes, product-scoped search
+│   ├── reranker.py          # cross-encoder rerankers (bge-reranker-base, bge-reranker-v2-m3)
+│   ├── retriever.py         # bm25 / dense / hybrid modes, product-scoped search, optional reranking
 │   └── build_index.py       # CLI: embed documents, build + save indexes and manifest
 ├── src/evaluation/
 │   ├── pool.py              # run all modes, pool (question, document) pairs, stable pilot sample
 │   ├── judge.py             # LLM relevance judge (OpenAI, live or Batch API) + judgment cache
-│   ├── metrics.py           # Hit@k, MRR, nDCG, bootstrap CI, Cohen's kappa
+│   ├── metrics.py           # Hit@k, MRR, nDCG, bootstrap and paired bootstrap CI, Cohen's kappa
 │   ├── label.py             # CLI: human labels + agreement with the judge
-│   └── run.py               # CLI: rank, judge, collect, score
+│   └── run.py               # CLI: rank, judge, collect, score (--rerank: comparison + decision rules)
 ├── src/generation/
 │   ├── generate.py          # prompt, strict JSON schema, citation guard, answer cache
 │   ├── run.py               # CLI: generate, collect, judge-context, score, show, ask
@@ -375,10 +437,11 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── test_pipeline.py     # dedupe, product resolution, determinism, leakage
 │   ├── test_retrieval.py    # modes, filters, product scope, RRF, stale-index check
 │   ├── test_evaluation.py   # metrics, judgment cache, scoring, human sample (no API calls)
-│   └── test_generation.py   # citation guard, answer cache, abstention scoring, check screen (no API calls)
+│   ├── test_generation.py   # citation guard, answer cache, abstention scoring, check screen (no API calls)
+│   └── test_rerank.py       # reorder ties, product scope, shared candidates, paired bootstrap, decision rules
 └── data/                    # raw, processed, index and Qdrant storage (git-ignored)
 ```
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation). More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation). More tools will be added with each feature.

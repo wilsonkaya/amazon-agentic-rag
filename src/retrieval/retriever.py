@@ -12,6 +12,7 @@ from src.retrieval.bm25_index import BM25Index
 from src.retrieval.dense_index import DenseIndex, build_filter, make_client
 from src.retrieval.embedder import Embedder, SentenceTransformerEmbedder
 from src.retrieval.fusion import reciprocal_rank_fusion
+from src.retrieval.reranker import Reranker, order_by_scores
 from src.retrieval.store import DocumentStore
 
 Mode = Literal["bm25", "dense", "hybrid"]
@@ -131,9 +132,17 @@ class Retriever:
             raise ValueError(f"Unknown mode: {mode}")
         return [self._result(i, score, rank) for rank, (i, score) in enumerate(ranked, start=1)]
 
-    def search_product(self, question: str, asin: str, k: int = 5, mode: Mode = "hybrid") -> List[RetrievedDocument]:
-        """Only the asked-about product's own documents: answers never come from another product."""
-        return self.retrieve(question, k=k, mode=mode, asins=[asin])
+    def search_product(self, question: str, asin: str, k: int = 5, mode: Mode = "hybrid",
+                       reranker: Optional[Reranker] = None, candidates: int = 20) -> List[RetrievedDocument]:
+        """Only the asked-about product's own documents: answers never come from another product.
+        With a reranker, the top `candidates` are re-scored by it and the best k are kept."""
+        if reranker is None:
+            return self.retrieve(question, k=k, mode=mode, asins=[asin])
+        pool = self.retrieve(question, k=max(k, candidates), mode=mode, asins=[asin])
+        scores = reranker.score(question, [d.text for d in pool])
+        kept = order_by_scores(pool, scores, k)
+        by_id = dict(zip((d.id for d in pool), scores))
+        return [d.model_copy(update={"score": by_id[d.id], "rank": r}) for r, d in enumerate(kept, start=1)]
 
     def _embed(self, query: str) -> np.ndarray:
         return self.embedder.encode_queries([query])[0]
