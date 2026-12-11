@@ -1,8 +1,8 @@
 # Amazon Agentic RAG: Product Question Answering
 
-An end-to-end **agentic Retrieval-Augmented Generation (RAG)** system that answers new customer questions about Amazon products. It uses the product's own listing plus what other customers already said about it.
+An end-to-end **Retrieval-Augmented Generation (RAG)** system that answers new customer questions about Amazon products. It uses the product's own listing plus what other customers already said about it.
 
-The project is built one feature at a time. Each stage is measured against a held-out test set, so every design choice is backed by numbers rather than demos.
+The project is built one feature at a time. Each stage is measured against a held-out test set, so every design choice is backed by numbers rather than demos. That includes the choice not to add an agent: the project set out to be agentic, and the measurements showed a fixed pipeline is the better fit ([feature 6](#feature-6-agentic-layer-considered-not-built)).
 
 > **Example:** *"Would this wolf mask fit a child?"* → the system retrieves the product specs ("one size fits most, 7.9 inch") and past answers from other buyers ("fit my 7 year old"). It answers with sources. If the product's own data doesn't answer the question, it says so and leaves the question for the seller or other buyers.
 
@@ -17,7 +17,7 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 3 | **Evaluation (baseline)**: LLM relevance judge checked against human labels; Hit@k, MRR, nDCG with confidence intervals | Measuring instead of guessing | ✅ Done |
 | 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count, see results) |
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
-| 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Agents | ⬜ |
+| 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Knowing when not to use an agent | ➖ Considered, not built (see below) |
 | 7 | **Serving**: FastAPI + streaming + simple UI | Productionizing | ⬜ |
 | 8 | **Observability**: tracing, latency, token cost | Operating LLM systems | ⬜ |
 | 9 | **Guardrails**: prompt-injection in user content, off-topic handling | Safety | ⬜ |
@@ -62,7 +62,7 @@ raw JSONL ──► load & validate ──► clean & dedupe ──► split ─
 - **Two document types, labeled with `doc_type`.**
   - `product` documents hold seller facts: specs and materials.
   - `qa` documents hold customer experience: fit, comfort, fogging.
-  - The label lets the agent pick a source later, cite where an answer came from, and lets evaluation measure which source helps.
+  - The label lets an answer cite where it came from, and lets evaluation measure which source helps.
 - **Test set = new questions about known products.**
   - About 10% of questions come only from products with 2+ questions (9.7% of yes/no, 10.2% of WH).
   - Every product keeps at least one Q&A in the index. This mirrors the real use case.
@@ -336,6 +336,38 @@ Sending 3 documents instead of 5 saves only 8% of input tokens: most of each req
 **Decision: keep hybrid with 5 documents.** By the pre-set rules no reranker qualified: A isn't clearly better, B breaks the speed budget. The end-to-end timing confirms it: +0.5 s per answer for a sharper order of documents the model mostly sees anyway. With no winner, the test-set confirmation run was not needed.
 
 When reranking would be worth revisiting: products with many more Q&A than this dataset (here the median product has 2 documents), faster hardware than a laptop, or a smaller first stage that sends fewer candidates.
+
+---
+
+## Feature 6: Agentic layer (considered, not built)
+
+An **agent** lets the model choose its own steps: it picks a tool, reads the result and repeats until it is satisfied. A **workflow** runs fixed steps written in code, which is what this project does:
+
+```
+question ──► hybrid search (this product only) ──► top 5 documents ──► answering model ──► answer or "No answer yet."
+```
+
+**Decision: the pipeline stays a workflow.** No experiment was run for this feature. The decision rests on the numbers from features 2 to 5, which show an agent has very little left to fix here.
+
+### Why an agent doesn't fit this problem
+
+- **Search is already near its ceiling.** Hybrid search puts an answering document in the top 5 for 95% of answerable questions (76 of 80 in the pilot), and all 80 had one in the top 20. Searching again with a rewritten query could help 4 questions in 80 at most.
+- **There is nothing to route between.** Answers come from one product only, and 70% of products have 3 documents or fewer. Choosing which source to search means little when the whole product often fits in one request.
+- **Most questions have no answer in the data.** 59.5% of test questions are not answered by the product's own documents. On those an agent can only search again, find nothing, and take longer to reach "No answer yet.". Every extra attempt is also another chance of a false answer, and false answers are already the tightest target (feature 4).
+- **The remaining errors are not search errors.** They come from the answering model on documents it already had (abstaining, or saying more than the documents do) and from a judge that is too strict. A loop of more searches fixes neither.
+- **The cost is certain.** Each extra step is roughly one more model call on top of a 1.29 s median answer.
+
+### What was considered
+
+| Step | What it does | Why it was left out |
+|---|---|---|
+| Corrective retry | After an abstention, rewrite the question once and search again | At most 5% of answerable questions have an answer outside the top 5 |
+| Query decomposition | Split a two-part question into sub-questions and search for each | Products are small enough that the top 5 usually covers both parts already |
+| Source routing | Let the model choose between listing and Q&A documents | Hybrid search already ranks both together, and `doc_type` is there for citations |
+
+Neither the size of the two-part-question group nor the split of missed answers into search misses and model errors was measured. That error analysis would be the first step if this is reopened.
+
+When an agent would be worth revisiting: follow-up questions in a conversation (the question has to be rewritten using the chat history), questions that compare several products, or products with far more documents than these.
 
 ---
 
