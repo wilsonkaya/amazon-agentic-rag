@@ -15,7 +15,7 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 1 | **Data pipeline**: validation, cleaning, dedupe, labeled documents, leak-free test split | Data engineering for RAG | ✅ Done |
 | 2 | **Retrieval**: embeddings, vector store, hybrid search (BM25 + dense), metadata filters | Search fundamentals | ✅ Done |
 | 3 | **Evaluation (baseline)**: LLM relevance judge checked against human labels; Hit@k, MRR, nDCG with confidence intervals | Measuring instead of guessing | ✅ Done |
-| 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count, see results) |
+| 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count; a blind human check of 60 answers puts false answers inside the limit and leaves missed answers open, see results) |
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Knowing when not to use an agent | ➖ Considered, not built (see below) |
 | 7 | **Serving**: FastAPI + streaming + simple UI | Productionizing | ⬜ |
@@ -272,9 +272,28 @@ Yes/no accuracy against the dataset's labels: 86% (260 of 302 decided).
 - Showcase: the human check found 0 errors where the judge counted 3.
 - Test, 15 random "false" and 15 random "missed" read by the developer: about 4 and 6 were real.
 
-Scaled up, that suggests about 2% false and 7–11% missed answers, inside the targets. That estimate is the developer's reading of 30 examples, not an independent check, so the judge's numbers above are the reported result.
+Scaled up, that suggests about 2% false and 7–11% missed answers, inside the targets. That estimate is the developer's reading of 30 examples with the judge's labels visible, so a blind check followed.
 
-A blind, stratified human check is ready but not done: `check sample --set test` drew a fixed 60 answers (15 from each cell of the matrix, labels hidden), and `check report --set test` weights them back to the whole set with a 95% interval.
+**Blind human check** (60 test answers, 15 drawn from each cell of the matrix with `check sample --set test`, the judge's labels hidden, read by the developer with `check label`). `check report` weights each cell back to its size in the whole set:
+
+| Judge's cell | Size | Checked | Judge was right |
+|---|---|---|---|
+| Correct answer | 1,256 | 15 | 15 of 15 |
+| False answer | 176 | 15 | **1 of 15** |
+| Missed answer | 277 | 15 | **4 of 15** |
+| Correct abstention | 2,420 | 15 | 14 of 15 |
+
+| Target | Judge's count | Human check, weighted (95% interval) | Limit | |
+|---|---|---|---|---|
+| False answers | 6.8% | **0.5%** [0.0–1.5] | 5% | ✅ |
+| Missed answers | 18.1% | **14.2%** [2.5–29.5] | 15% | under the limit, not confirmed |
+| Invented details | n/a | 1 of 30 answers read | 0 | ❌ |
+
+- **False answers are well inside the limit.** 14 of the 15 answers the judge called false were supported by their documents. This confirms the judge is too strict, as the earlier readings suggested.
+- **Missed answers are not settled.** The estimate is just under the limit, but the interval runs from 2.5% to 29.5%. Most of the width comes from one wrong "No answer yet." among the 15 read from the largest cell: each answer there stands for about 161 questions.
+- **One answer invented a detail**, so the target of 0 is missed. Weighted to the whole set that is about 12 of the 1,432 answers given.
+- **The intervals are too narrow on one side.** They come from resampling the verdicts inside each cell, so a cell where no error was found adds no uncertainty. With 0 errors in 15, an error rate of up to about 20% in that cell cannot be ruled out. A firm result would need more answers from the two large cells (roughly 150 in total).
+- The check was read by the developer, not by an independent person.
 
 **Real mistakes seen, left for the next version** (the test set is not used to change the prompt):
 
@@ -413,7 +432,7 @@ docker compose up -d
 .venv/bin/python -m src.generation.run generate --set test --batch && .venv/bin/python -m src.generation.run collect
 .venv/bin/python -m src.generation.run judge-context --set test --batch   # ground truth for the test set
 .venv/bin/python -m src.evaluation.run collect && .venv/bin/python -m src.generation.run score --set test
-.venv/bin/python -m src.generation.check sample --set test      # optional: blind human check of 60 answers
+.venv/bin/python -m src.generation.check sample --set test      # blind human check of 60 answers
 .venv/bin/python -m src.generation.check label --set test && .venv/bin/python -m src.generation.check report --set test
 
 # 9. Reranking comparison (downloads two cross-encoders, ~3 GB)
