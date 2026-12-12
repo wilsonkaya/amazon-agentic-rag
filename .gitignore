@@ -46,3 +46,4 @@ vector_store/
 # --- Front end ---
 web/node_modules/
 web/dist/
+data/guardrails/

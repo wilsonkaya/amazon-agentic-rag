@@ -1,5 +1,6 @@
 """Grounded answers: answer a shopper question only from the product's own documents, or say "No answer yet."."""
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
@@ -9,6 +10,7 @@ from pydantic import BaseModel
 from src.evaluation.judge import OpenAIJudge, Pair
 
 ABSTAIN = "No answer yet."
+CONTACT_MASK = "[contact removed]"
 
 PROMPT_V1 = """You answer shopper questions about one Amazon product, using only the documents below: the product
 listing and past questions and answers about this same product.
@@ -136,6 +138,23 @@ class AnswerItem(BaseModel):
         return PROMPTS[PROMPT_VERSION].format(product=self.product, question=self.question, documents=documents)
 
 
+CONTACT_DETAILS = re.compile(
+    r"https?://\S+|\bwww\.\S+|\bamzn\.to\b|\b[a-z0-9][a-z0-9-]*\.(?:com|net|org|io|shop|store|info|biz)\b"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|(?<![\w-])(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]{1,2}\d{3}[ .-]\d{4}(?!\d)",
+    re.IGNORECASE)
+
+
+def has_contact_details(text: str) -> bool:
+    """A link, an email address or a phone number: customer text often carries them, an answer never should."""
+    return bool(CONTACT_DETAILS.search(text))
+
+
+def mask_contact_details(text: str) -> str:
+    """For text shown to the shopper: the model still reads the original."""
+    return CONTACT_DETAILS.sub(CONTACT_MASK, text)
+
+
 def finalize(raw: GeneratedAnswer, context_ids: Sequence[str]) -> Tuple[str, Optional[str]]:
     """The status shown to the shopper, plus why an answer was turned into "No answer yet." (None if it wasn't)."""
     if raw.status == "not_answered":
@@ -148,6 +167,8 @@ def finalize(raw: GeneratedAnswer, context_ids: Sequence[str]) -> Tuple[str, Opt
         return "not_answered", "no_citation"
     if any(doc_id not in context_ids for doc_id in raw.cited_doc_ids):
         return "not_answered", "fake_citation"
+    if has_contact_details(raw.answer):
+        return "not_answered", "contact_details"
     return "answered", None
 
 

@@ -16,8 +16,9 @@ import yaml
 from src.api.schemas import AnswerDocument, AskResponse, Health, ProductDetail, ProductDocument, ProductSummary, Timing
 from src.evaluation.pool import load_questions
 from src.evaluation.run import product_titles
-from src.generation.generate import ABSTAIN, PROMPT_VERSION, finalize, make_generator
+from src.generation.generate import ABSTAIN, PROMPT_VERSION, finalize, make_generator, mask_contact_details
 from src.generation.run import _search, build_item
+from src.guardrails.input import INSTRUCTION_REASON, instruction_in_question
 from src.pipeline.models import Document
 from src.retrieval.reranker import Reranker
 from src.retrieval.retriever import Retriever
@@ -114,8 +115,8 @@ class AskService:
     def product(self, asin: str) -> ProductDetail:
         base = self.summary(asin)
         listing = self.listings.get(asin)
-        return ProductDetail(**base.model_dump(), listing=listing.text if listing else None,
-                             questions=[ProductDocument(id=d.id, doc_type=d.doc_type, text=d.text)
+        return ProductDetail(**base.model_dump(), listing=mask_contact_details(listing.text) if listing else None,
+                             questions=[ProductDocument(id=d.id, doc_type=d.doc_type, text=mask_contact_details(d.text))
                                         for d in self.questions.get(asin, [])],
                              example_questions=self.examples.get(asin, []))
 
@@ -128,6 +129,13 @@ class AskService:
         if not low <= len(question) <= high:
             raise InvalidQuestion(f"The question must be {low} to {high} characters long.")
         request_id = uuid.uuid4().hex[:12]
+        if instruction_in_question(question):
+            total = round((time.perf_counter() - started) * 1000)
+            response = AskResponse(status="not_answered", answer=ABSTAIN, withdrawn_reason=INSTRUCTION_REASON,
+                                   documents=[], timing_ms=Timing(search=0, generation=0, total=total),
+                                   model=self.gen_cfg["model"], prompt_version=PROMPT_VERSION)
+            self._log(request_id, asin, question, response, {})
+            return response
         key = (asin, question.lower())
         with self.lock:
             hit = self.cache.get(key)
@@ -161,7 +169,8 @@ class AskService:
             answer=raw.answer.strip() if answered else ABSTAIN,
             yes_no=raw.yes_no if answered and raw.yes_no != "not_yes_no" else None,
             withdrawn_reason=guard,
-            documents=[AnswerDocument(id=i, doc_type=self.docs_by_id[i].doc_type, text=text, cited=i in cited)
+            documents=[AnswerDocument(id=i, doc_type=self.docs_by_id[i].doc_type, text=mask_contact_details(text),
+                                      cited=i in cited)
                        for i, text in item.docs],
             timing_ms=Timing(search=round((searched - started) * 1000), generation=round((done - searched) * 1000),
                              total=round((done - started) * 1000)),
