@@ -18,12 +18,12 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count; a blind human check of 60 answers puts false answers inside the limit and leaves missed answers open, see results) |
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Knowing when not to use an agent | ➖ Considered, not built (see below) |
-| 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | 🟡 API done, demo page next |
+| 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | ✅ Done (runs locally; not published before guardrails) |
 | 8 | **Observability**: tracing, latency, token cost | Operating LLM systems | ⬜ |
 | 9 | **Guardrails**: prompt-injection in user content, off-topic handling | Safety | ⬜ |
 | 10 | **Engineering**: Docker, CI, results table | Software quality | ⬜ |
 
-**Build order for the remaining features:** API (7) → guardrails (9) → demo page (7) → deployment on AWS (10) → observability (8). Guardrails come before the page and the deployment because the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
+**Build order for the remaining features:** API (7) → demo page (7), local only → guardrails (9) → deployment on AWS (10) → observability (8). Nothing is published before the guardrails are in place: the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
 
 ---
 
@@ -403,7 +403,7 @@ When an agent would be worth revisiting: follow-up questions in a conversation (
 
 ---
 
-## Feature 7: Serving (API)
+## Feature 7: Serving (API and demo page)
 
 Until now the system ran as terminal commands: each one starts, loads everything, answers and stops. An **API** is a program that stays running and accepts requests over HTTP, so a web page (or any other program) can send a question and get the answer back. Each address it offers is an **endpoint**.
 
@@ -466,6 +466,23 @@ Interactive documentation is generated at `/docs`.
 - The Docker image is about 2.5 GB, most of it PyTorch and its dependencies.
 - Prompt injection and off-topic questions are not handled yet (feature 9), so the API is for local use until then.
 
+### Demo page
+
+A single page in React and TypeScript (`web/`), built with Vite. It calls the five endpoints above and adds nothing of its own: every answer, source and timing on screen comes from the API.
+
+```
+browser ──► page (Vite, port 5173) ──/api──► API (uvicorn, port 8000) ──► search + answering model
+```
+
+- **Pick a product:** the two showcase products as buttons, or search all 13,384 by listing.
+- **Ask:** type a question or click one of the held-out customer questions.
+- **Answer:** the text, a badge when it is a yes/no question (including "customers disagree"), the timings, and the cited documents in full. The other documents the model read are one click away.
+- **"No answer yet.":** says the product's data doesn't answer the question and shows all the documents that were read. If the guard withdrew an answer, the reason is shown.
+- **Errors** get a plain message: unknown product, question too short or long, too many questions, model not responding, server not reachable.
+- **Footer:** not advice and can be wrong, the dataset licence and citation, not affiliated with Amazon, and what is logged.
+
+While developing, Vite forwards `/api/...` to the API on port 8000, so the browser talks to one address. The page was checked by hand in the browser (answer, no answer, product search, light and dark); it has no automated tests yet.
+
 ---
 
 ## Quickstart
@@ -521,6 +538,10 @@ docker compose up -d
 # 10. API (needs Qdrant from step 4 and the index from step 5)
 .venv/bin/python -m uvicorn src.api.app:app --port 8000        # http://localhost:8000/docs
 docker compose up -d --build                                    # or: API and Qdrant together in Docker
+
+# 11. Demo page (needs Node.js and the API from step 10)
+npm install --prefix web
+npm run dev --prefix web                                        # http://localhost:5173
 ```
 
 ```python
@@ -571,6 +592,10 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── schemas.py           # request and response shapes
 │   ├── service.py           # product lookup, ask flow, answer cache, rate limit, daily cap, request log
 │   └── app.py               # FastAPI endpoints and error codes
+├── web/                     # demo page: React + TypeScript + Vite
+│   ├── src/api.ts           # typed calls to the API and error messages
+│   ├── src/App.tsx          # page state: product, question, answer
+│   └── src/components/      # product picker and panel, ask box, answer card, footer
 ├── tests/
 │   ├── test_pipeline.py     # dedupe, product resolution, determinism, leakage
 │   ├── test_retrieval.py    # modes, filters, product scope, RRF, stale-index check
@@ -583,4 +608,4 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · Docker. More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · Docker · React · TypeScript · Vite. More tools will be added with each feature.

@@ -42,3 +42,7 @@ vector_store/
 .vscode/
 .idea/
 .DS_Store
+
+# --- Front end ---
+web/node_modules/
+web/dist/
