@@ -358,13 +358,19 @@ details > .doc-list {
   margin-bottom: 8px;
 }
 
-.withdrawn {
-  font-size: 14px;
+.warning {
+  font-size: 15px;
+  line-height: 1.55;
   color: var(--warn);
   background: var(--warn-bg);
   border-radius: 8px;
-  padding: 8px 12px;
-  margin: 8px 0;
+  padding: 10px 14px;
+  margin: 0 0 8px;
+}
+
+.answer.plain {
+  font-size: 15px;
+  color: var(--text-2);
 }
 
 .error {

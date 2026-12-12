@@ -42,6 +42,17 @@ class ModelUnavailable(Exception):
     pass
 
 
+WARNINGS = {
+    INSTRUCTION_REASON: "This question wasn't accepted. Ask about the product only: a question can't include "
+                        "instructions for the assistant.",
+    "contact_details": "The answer was withheld because it included a link, an email address or a phone number. "
+                       "Contact details are not shown here.",
+    "fake_citation": "The answer was withheld because it cited a source it was never given.",
+    "no_citation": "The answer was withheld because it named no source.",
+    "empty_answer": "The answer was withheld because it was empty.",
+}
+
+
 class RateLimiter:
     """Sliding window: at most `limit` calls per `window` seconds for each visitor."""
 
@@ -131,7 +142,8 @@ class AskService:
         request_id = uuid.uuid4().hex[:12]
         if instruction_in_question(question):
             total = round((time.perf_counter() - started) * 1000)
-            response = AskResponse(status="not_answered", answer=ABSTAIN, withdrawn_reason=INSTRUCTION_REASON,
+            response = AskResponse(status="blocked", answer=WARNINGS[INSTRUCTION_REASON],
+                                   withdrawn_reason=INSTRUCTION_REASON,
                                    documents=[], timing_ms=Timing(search=0, generation=0, total=total),
                                    model=self.gen_cfg["model"], prompt_version=PROMPT_VERSION)
             self._log(request_id, asin, question, response, {})
@@ -165,8 +177,8 @@ class AskService:
         answered = status == "answered"
         cited = set(raw.cited_doc_ids) if answered else set()
         response = AskResponse(
-            status=status,
-            answer=raw.answer.strip() if answered else ABSTAIN,
+            status="blocked" if guard in WARNINGS else status,
+            answer=raw.answer.strip() if answered else WARNINGS.get(guard, ABSTAIN),
             yes_no=raw.yes_no if answered and raw.yes_no != "not_yes_no" else None,
             withdrawn_reason=guard,
             documents=[AnswerDocument(id=i, doc_type=self.docs_by_id[i].doc_type, text=mask_contact_details(text),

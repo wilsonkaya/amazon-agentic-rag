@@ -446,7 +446,8 @@ Interactive documentation is generated at `/docs`.
 - **Loaded once.** The embedding model, the BM25 index and the documents load when the server starts. Startup fails if the documents, the index and Qdrant don't match.
 - **The whole answer at once, no streaming.** The guard runs after the model has finished and can turn an answer into "No answer yet.", so text can't be shown before that check. Answers are 2 to 4 sentences and take about 1.3 s.
 - **All documents the model saw come back**, with the cited ones marked. On "No answer yet." the reader still sees what was searched.
-- **A withdrawn answer says why, never what.** When the guard rejects an answer, `withdrawn_reason` gives the reason (`not_settled`, `empty_answer`, `no_citation`, `fake_citation`, `contact_details`, `instruction_in_question`) and the rejected text is not returned.
+- **Three outcomes, kept apart.** `answered`; `not_answered` when the product's data doesn't answer the question ("No answer yet."); and `blocked` when a check stopped the request, with a warning that says what happened in the `answer` field. "No answer yet." would be misleading there: the data may well hold the answer.
+- **A blocked answer says why, never what.** `withdrawn_reason` gives the reason (`instruction_in_question`, `contact_details`, `fake_citation`, `no_citation`, `empty_answer`) and the rejected text is not returned. `not_settled` stays a plain "No answer yet.": the model itself judged that the documents don't settle the question.
 - **One request, no shared state.** The model client was built for batches and kept running totals. Serving uses a single-question call that returns its own token counts, with a 20 s timeout and one retry.
 - **Honest failures.** If the model doesn't respond the API returns 503. It never falls back to an unchecked answer.
 - **Spending protection.** At most 10 questions a minute per visitor and 2,000 new answers a day for everyone together; both return 429. Repeated questions come from an in-memory cache (1,000 answers) and cost nothing.
@@ -476,7 +477,8 @@ browser ──► page (Vite, port 5173) ──/api──► API (uvicorn, port 
 - **Pick a product:** the two showcase products as buttons, or search all 13,384 by listing.
 - **Ask:** type a question or click one of the held-out customer questions.
 - **Answer:** the text, a badge when it is a yes/no question (including "customers disagree"), the timings, and the cited documents in full. The other documents the model read are one click away.
-- **"No answer yet.":** says the product's data doesn't answer the question and shows all the documents that were read. If the guard withdrew an answer, the reason is shown.
+- **"No answer yet":** says the product's data doesn't answer the question and shows all the documents that were read.
+- **A warning when a check stops something:** "Question not accepted" when the question carries instructions for the assistant, "Answer withheld" when the answer had contact details or an unverifiable source. It never shows as "No answer yet".
 - **Errors** get a plain message: unknown product, question too short or long, too many questions, model not responding, server not reachable.
 - **Footer:** not advice and can be wrong, the dataset licence and citation, not affiliated with Amazon, and what is logged.
 

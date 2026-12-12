@@ -1,13 +1,5 @@
-import type { AskResponse } from "../api";
+import type { AnswerDocument, AskResponse } from "../api";
 import DocText from "./DocText";
-
-const WITHDRAWN: Record<string, string> = {
-  not_settled: "the model judged that the documents don't settle the main question",
-  empty_answer: "the answer was empty",
-  no_citation: "it cited no document",
-  fake_citation: "it cited a document it was never given",
-  contact_details: "it contained a link, an email address or a phone number",
-};
 
 const YES_NO: Record<string, { label: string; tone: string }> = {
   yes: { label: "Yes", tone: "good" },
@@ -18,86 +10,83 @@ const YES_NO: Record<string, { label: string; tone: string }> = {
 
 const seconds = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 
+const plural = (n: number) => `${n} ${n === 1 ? "document" : "documents"}`;
+
+function Documents({ docs, cited = false }: { docs: AnswerDocument[]; cited?: boolean }) {
+  return (
+    <div className="doc-list">
+      {docs.map((d) => (
+        <div key={d.id} className={cited ? "doc cited" : "doc"}>
+          <DocText text={d.text} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function AnswerCard({ question, response }: { question: string; response: AskResponse }) {
-  const answered = response.status === "answered";
-  const refused = response.withdrawn_reason === "instruction_in_question";
-  const cited = response.documents.filter((d) => d.cited);
-  const others = response.documents.filter((d) => !d.cited);
+  const { status, documents } = response;
+  const questionRefused = response.withdrawn_reason === "instruction_in_question";
+  const cited = documents.filter((d) => d.cited);
+  const others = documents.filter((d) => !d.cited);
   const yesNo = response.yes_no ? YES_NO[response.yes_no] : null;
   const t = response.timing_ms;
+  const timing = questionRefused
+    ? "Stopped before search"
+    : response.cached
+    ? "Served from the cache"
+    : `${seconds(t.total)} · search ${seconds(t.search)} · model ${seconds(t.generation)}`;
 
   return (
     <section className="card" aria-live="polite">
       <p className="asked">{question}</p>
       <div className="badges">
-        <span className={answered ? "badge good" : "badge neutral"}>{answered ? "Answered" : "No answer yet"}</span>
+        {status === "answered" && <span className="badge good">Answered</span>}
+        {status === "not_answered" && <span className="badge neutral">No answer yet</span>}
+        {status === "blocked" && (
+          <span className="badge warn">{questionRefused ? "Question not accepted" : "Answer withheld"}</span>
+        )}
         {yesNo && <span className={`badge ${yesNo.tone}`}>{yesNo.label}</span>}
       </div>
 
-      <p className="answer">{response.answer}</p>
-      {!answered && !refused && (
-        <p className="muted">
+      {status === "answered" && <p className="answer">{response.answer}</p>}
+      {status === "not_answered" && (
+        <p className="answer plain">
           This product's listing and past questions don't answer this. The seller or other buyers can.
         </p>
       )}
-      {refused && (
-        <p className="withdrawn">
-          Ask about the product only. Questions can't include instructions for the assistant.
-        </p>
-      )}
-      {response.withdrawn_reason && !refused && (
-        <p className="withdrawn">
-          An answer was written and then withdrawn by the safety check:{" "}
-          {WITHDRAWN[response.withdrawn_reason] ?? response.withdrawn_reason}.
+      {status === "blocked" && (
+        <p className="warning" role="alert">
+          {response.answer}
         </p>
       )}
       <p className="muted small">
-        {refused
-          ? "Stopped before search"
-          : response.cached
-          ? "Served from the cache"
-          : `${seconds(t.total)} · search ${seconds(t.search)} · model ${seconds(t.generation)}`}{" "}
-        · {response.model}
+        {timing} · {response.model}
       </p>
 
-      {answered ? (
+      {status === "answered" && (
         <>
           <h3>Sources ({cited.length} cited)</h3>
-          <div className="doc-list">
-            {cited.map((d) => (
-              <div key={d.id} className="doc cited">
-                <DocText text={d.text} />
-              </div>
-            ))}
-          </div>
+          <Documents docs={cited} cited />
           {others.length > 0 && (
             <details>
-              <summary>
-                Show the other {others.length} {others.length === 1 ? "document" : "documents"} it read
-              </summary>
-              <div className="doc-list">
-                {others.map((d) => (
-                  <div key={d.id} className="doc">
-                    <DocText text={d.text} />
-                  </div>
-                ))}
-              </div>
+              <summary>Show the other {plural(others.length)} it read</summary>
+              <Documents docs={others} />
             </details>
           )}
         </>
-      ) : response.documents.length === 0 ? null : (
+      )}
+      {status === "not_answered" && documents.length > 0 && (
         <>
-          <h3>
-            What it read ({response.documents.length} {response.documents.length === 1 ? "document" : "documents"})
-          </h3>
-          <div className="doc-list">
-            {response.documents.map((d) => (
-              <div key={d.id} className="doc">
-                <DocText text={d.text} />
-              </div>
-            ))}
-          </div>
+          <h3>What it read ({plural(documents.length)})</h3>
+          <Documents docs={documents} />
         </>
+      )}
+      {status === "blocked" && documents.length > 0 && (
+        <details>
+          <summary>Show the {plural(documents.length)} it read</summary>
+          <Documents docs={documents} />
+        </details>
       )}
     </section>
   );

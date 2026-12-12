@@ -22,7 +22,7 @@ export interface AnswerDocument extends ProductDocument {
 }
 
 export interface AskResponse {
-  status: "answered" | "not_answered";
+  status: "answered" | "not_answered" | "blocked";
   answer: string;
   yes_no: "yes" | "no" | "mixed" | "unclear" | null;
   withdrawn_reason: string | null;

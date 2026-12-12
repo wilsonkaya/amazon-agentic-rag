@@ -39,7 +39,7 @@ class Timing(BaseModel):
 
 
 class AskResponse(BaseModel):
-    status: Literal["answered", "not_answered"]
+    status: Literal["answered", "not_answered", "blocked"]
     answer: str
     yes_no: Optional[Literal["yes", "no", "mixed", "unclear"]] = None
     withdrawn_reason: Optional[str] = None
