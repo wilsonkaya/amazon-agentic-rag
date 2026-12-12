@@ -84,3 +84,22 @@ generation:
     false_answer_rate: 0.05
     missed_answer_rate: 0.15
     fake_citations: 0
+
+serving:
+  # Shown first on the demo page; their held-out customer questions are offered as examples
+  featured: [B01MDK70V9, B00BAM7F8C]
+  examples_per_product: 6
+  question_min_chars: 3
+  question_max_chars: 300
+  # Most products returned by one title search
+  search_limit: 20
+  # Seconds to wait for the answering model, and retries after a failed request
+  timeout: 20
+  max_retries: 1
+  # Answers kept in memory, keyed by product and question
+  cache_size: 1000
+  # Questions per visitor per minute, and new answers per day for everyone together (a spending cap)
+  rate_limit_per_minute: 10
+  daily_answer_cap: 2000
+  # true only behind a proxy or load balancer that sets X-Forwarded-For
+  trust_proxy: false

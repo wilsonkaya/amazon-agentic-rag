@@ -18,10 +18,12 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count; a blind human check of 60 answers puts false answers inside the limit and leaves missed answers open, see results) |
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Knowing when not to use an agent | ➖ Considered, not built (see below) |
-| 7 | **Serving**: FastAPI + streaming + simple UI | Productionizing | ⬜ |
+| 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | 🟡 API done, demo page next |
 | 8 | **Observability**: tracing, latency, token cost | Operating LLM systems | ⬜ |
 | 9 | **Guardrails**: prompt-injection in user content, off-topic handling | Safety | ⬜ |
 | 10 | **Engineering**: Docker, CI, results table | Software quality | ⬜ |
+
+**Build order for the remaining features:** API (7) → guardrails (9) → demo page (7) → deployment on AWS (10) → observability (8). Guardrails come before the page and the deployment because the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
 
 ---
 
@@ -37,6 +39,17 @@ The project is built one feature at a time. Each stage is measured against a hel
 | yes/no labels | 7,838 yes · 4,329 no · 12,822 neutral |
 
 Each raw row is one question with its answers, plus a copy of the product's listing (title, brand, bullet points, description).
+
+### Licence and attribution
+
+- **Licence:** the dataset is released under the [Community Data License Agreement – Permissive, Version 1.0](https://cdla.dev/permissive-1-0/) (CDLA-Permissive-1.0). It is provided as is, without warranty.
+- **Source:** Amazon-PQA was accessed on 2026-11-30 from https://registry.opendata.aws/amazon-pqa. The data provider is Amazon.
+- **Changes made here:** the data is not used as published. This project keeps the *masks* category only, cleans the text, removes duplicates, and turns each listing and each question with its answers into a separate document (feature 1). The data itself is not stored in this repository.
+- **Citation**, as the dataset's readme asks:
+
+  > Ohad Rozen, David Carmel, Avihai Mejer, Vitaly Mirkis and Yftah Ziser. 2021. *Answering Product-Questions by Utilizing Questions from Other Contextually Similar Products.* In Proceedings of NAACL-HLT 2021, pages 242–253. https://www.aclweb.org/anthology/2021.naacl-main.23
+
+- **Not affiliated with Amazon.** This is an independent project. It is not sponsored or endorsed by Amazon, and product names and listings belong to their owners.
 
 ---
 
@@ -390,6 +403,71 @@ When an agent would be worth revisiting: follow-up questions in a conversation (
 
 ---
 
+## Feature 7: Serving (API)
+
+Until now the system ran as terminal commands: each one starts, loads everything, answers and stops. An **API** is a program that stays running and accepts requests over HTTP, so a web page (or any other program) can send a question and get the answer back. Each address it offers is an **endpoint**.
+
+```
+browser / client ──► POST /ask ──► hybrid search (this product) ──► top 5 ──► answering model ──► guard ──► JSON
+```
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Ready to answer: indexes loaded and Qdrant reachable |
+| `GET /products/featured` | The showcase products |
+| `GET /products?query=` | Find a product by its listing (hybrid search over product documents) |
+| `GET /products/{asin}` | Listing, existing Q&A and example questions |
+| `POST /ask` | One grounded answer, or "No answer yet." |
+
+```bash
+curl -X POST localhost:8000/ask -H 'content-type: application/json' \
+  -d '{"asin": "B01MDK70V9", "question": "Do I need goggles?"}'
+```
+
+```json
+{
+  "status": "answered",
+  "answer": "…",
+  "yes_no": "no",
+  "withdrawn_reason": null,
+  "documents": [{"id": "qa:…", "doc_type": "qa", "text": "…", "cited": true}],
+  "timing_ms": {"search": 30, "generation": 1250, "total": 1280},
+  "cached": false,
+  "model": "gpt-6-luna",
+  "prompt_version": "v3"
+}
+```
+
+Interactive documentation is generated at `/docs`.
+
+### Key design decisions
+
+- **Same pipeline as the evaluation.** `/ask` calls the same product-scoped search, prompt v3 and citation guard that features 2 to 5 measured, so the numbers above describe what the API serves.
+- **Loaded once.** The embedding model, the BM25 index and the documents load when the server starts. Startup fails if the documents, the index and Qdrant don't match.
+- **The whole answer at once, no streaming.** The guard runs after the model has finished and can turn an answer into "No answer yet.", so text can't be shown before that check. Answers are 2 to 4 sentences and take about 1.3 s.
+- **All documents the model saw come back**, with the cited ones marked. On "No answer yet." the reader still sees what was searched.
+- **A withdrawn answer says why, never what.** When the guard rejects an answer, `withdrawn_reason` gives the reason (`not_settled`, `empty_answer`, `no_citation`, `fake_citation`) and the rejected text is not returned.
+- **One request, no shared state.** The model client was built for batches and kept running totals. Serving uses a single-question call that returns its own token counts, with a 20 s timeout and one retry.
+- **Honest failures.** If the model doesn't respond the API returns 503. It never falls back to an unchecked answer.
+- **Spending protection.** At most 10 questions a minute per visitor and 2,000 new answers a day for everyone together; both return 429. Repeated questions come from an in-memory cache (1,000 answers) and cost nothing.
+- **Example questions are held-out customer questions.** For the featured products they come from the test split, so the index has never seen them.
+- **One log line per question**, as JSON: product, question, status, timings, token counts. The visitor's address is not logged.
+
+| Status | When |
+|---|---|
+| 404 | unknown product |
+| 422 | question shorter than 3 or longer than 300 characters |
+| 429 | visitor's rate limit, or the daily cap |
+| 503 | the answering model did not respond |
+
+### Limits
+
+- The cache, the rate limit and the daily cap live in one process's memory. They reset on restart and would not be shared between several servers; that is where a shared store such as Redis would come in.
+- The Docker image is about 2.5 GB, most of it PyTorch and its dependencies.
+- Prompt injection and off-topic questions are not handled yet (feature 9), so the API is for local use until then.
+
+---
+
 ## Quickstart
 
 ```bash
@@ -439,6 +517,10 @@ docker compose up -d
 .venv/bin/python -m src.evaluation.run rank --pilot --rerank    # hybrid top 20, re-ordered by each reranker
 .venv/bin/python -m src.evaluation.run judge --pilot --rerank   # only candidates nobody has judged yet
 .venv/bin/python -m src.evaluation.run score --pilot --rerank   # paired gains, latency, the pre-set decision rules
+
+# 10. API (needs Qdrant from step 4 and the index from step 5)
+.venv/bin/python -m uvicorn src.api.app:app --port 8000        # http://localhost:8000/docs
+docker compose up -d --build                                    # or: API and Qdrant together in Docker
 ```
 
 ```python
@@ -456,8 +538,9 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 ## Project structure
 
 ```
-├── config.yaml              # pipeline, retrieval, evaluation and generation settings
-├── docker-compose.yml       # Qdrant server (pinned version, localhost only, persistent volume)
+├── config.yaml              # pipeline, retrieval, evaluation, generation and serving settings
+├── docker-compose.yml       # Qdrant server and the API (localhost only)
+├── Dockerfile               # API image: CPU-only PyTorch, embedding model baked in
 ├── src/pipeline/
 │   ├── models.py            # Pydantic schemas: RawRecord, Product, Question, Document, EvalQuestion
 │   ├── load.py              # stream + validate raw JSONL
@@ -484,15 +567,20 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── generate.py          # prompt, strict JSON schema, citation guard, answer cache
 │   ├── run.py               # CLI: generate, collect, judge-context, score, show, ask
 │   └── check.py             # CLI: human check of answers; stratified test sample weighted back to the whole set
+├── src/api/
+│   ├── schemas.py           # request and response shapes
+│   ├── service.py           # product lookup, ask flow, answer cache, rate limit, daily cap, request log
+│   └── app.py               # FastAPI endpoints and error codes
 ├── tests/
 │   ├── test_pipeline.py     # dedupe, product resolution, determinism, leakage
 │   ├── test_retrieval.py    # modes, filters, product scope, RRF, stale-index check
 │   ├── test_evaluation.py   # metrics, judgment cache, scoring, human sample (no API calls)
 │   ├── test_generation.py   # citation guard, answer cache, abstention scoring, check screen (no API calls)
+│   ├── test_api.py          # endpoints, guard, cache, limits, log line (fake model, no API calls)
 │   └── test_rerank.py       # reorder ties, product scope, shared candidates, paired bootstrap, decision rules
 └── data/                    # raw, processed, index and Qdrant storage (git-ignored)
 ```
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation). More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · Docker. More tools will be added with each feature.

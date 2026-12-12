@@ -198,8 +198,10 @@ class AnswerCache:
         return len(results)
 
 
-def make_generator(cfg: Dict[str, Any]) -> OpenAIJudge:
+def make_generator(cfg: Dict[str, Any], timeout: Optional[float] = None,
+                   max_retries: Optional[int] = None) -> OpenAIJudge:
     gen = OpenAIJudge(cfg["model"], cfg.get("reasoning_effort"), cfg["max_output_tokens"], cfg.get("workers", 8),
-                      schema=SCHEMA, schema_name="grounded_answer", result_model=GeneratedAnswer, kind="generator")
+                      schema=SCHEMA, schema_name="grounded_answer", result_model=GeneratedAnswer, kind="generator",
+                      timeout=timeout, max_retries=max_retries)
     gen.name = f"openai:{cfg['model']}:{cfg.get('reasoning_effort')}:answer-{PROMPT_VERSION}"
     return gen

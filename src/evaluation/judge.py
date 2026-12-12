@@ -138,12 +138,18 @@ class OpenAIJudge:
 
     def __init__(self, model: str, reasoning_effort: Optional[str], max_output_tokens: int, workers: int = 8,
                  schema: Dict[str, Any] = SCHEMA, schema_name: str = "relevance",
-                 result_model: Type[BaseModel] = Judgment, kind: str = "relevance-judge"):
+                 result_model: Type[BaseModel] = Judgment, kind: str = "relevance-judge",
+                 timeout: Optional[float] = None, max_retries: Optional[int] = None):
         from dotenv import load_dotenv
         from openai import OpenAI
 
         load_dotenv()
-        self.client = OpenAI()
+        options: Dict[str, Any] = {}
+        if timeout is not None:
+            options["timeout"] = timeout
+        if max_retries is not None:
+            options["max_retries"] = max_retries
+        self.client = OpenAI(**options)
         self.model = model
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
@@ -175,6 +181,14 @@ class OpenAIJudge:
             return item.key, parse_response_body(body, self.result_model), None
         except Exception as e:
             return item.key, None, f"{type(e).__name__}: {e}"
+
+    def call(self, item: Promptable) -> Tuple[Any, Dict[str, int]]:
+        """One live request for serving: raises on failure and returns this request's own token counts,
+        so concurrent requests share no state."""
+        body = self.client.responses.create(**self.request_body(item)).model_dump()
+        usage = body.get("usage") or {}
+        tokens = {"input_tokens": usage.get("input_tokens", 0) or 0, "output_tokens": usage.get("output_tokens", 0) or 0}
+        return parse_response_body(body, self.result_model), tokens
 
     def judge(self, items: List[Promptable]) -> Dict[Pair, Any]:
         results: Dict[Pair, Any] = {}

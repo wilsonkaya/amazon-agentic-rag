@@ -1,0 +1,209 @@
+"""What the API serves: product lookup and one grounded answer per question, on the same search, prompt and
+guard as the evaluated pipeline, plus an answer cache, a per-visitor rate limit and a daily cap."""
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from collections import OrderedDict, deque
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+
+import yaml
+
+from src.api.schemas import AnswerDocument, AskResponse, Health, ProductDetail, ProductDocument, ProductSummary, Timing
+from src.evaluation.pool import load_questions
+from src.evaluation.run import product_titles
+from src.generation.generate import ABSTAIN, PROMPT_VERSION, finalize, make_generator
+from src.generation.run import _search, build_item
+from src.pipeline.models import Document
+from src.retrieval.reranker import Reranker
+from src.retrieval.retriever import Retriever
+
+logger = logging.getLogger("api")
+
+
+class UnknownProduct(Exception):
+    pass
+
+
+class InvalidQuestion(Exception):
+    pass
+
+
+class DailyCapReached(Exception):
+    pass
+
+
+class ModelUnavailable(Exception):
+    pass
+
+
+class RateLimiter:
+    """Sliding window: at most `limit` calls per `window` seconds for each visitor."""
+
+    def __init__(self, limit: int, window: float = 60.0, clock: Callable[[], float] = time.monotonic):
+        self.limit, self.window, self.clock = limit, window, clock
+        self.calls: Dict[str, Deque[float]] = {}
+        self.lock = threading.Lock()
+
+    def allow(self, visitor: str) -> bool:
+        now = self.clock()
+        with self.lock:
+            if len(self.calls) > 10_000:
+                self.calls = {v: c for v, c in self.calls.items() if c and now - c[-1] < self.window}
+            calls = self.calls.setdefault(visitor, deque())
+            while calls and now - calls[0] >= self.window:
+                calls.popleft()
+            if len(calls) >= self.limit:
+                return False
+            calls.append(now)
+            return True
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+class AskService:
+    def __init__(self, retriever: Retriever, generator: Any, gen_cfg: Dict[str, Any], serving_cfg: Dict[str, Any],
+                 examples: Optional[Dict[str, List[str]]] = None, reranker: Optional[Reranker] = None,
+                 candidates: int = 20, today: Callable[[], str] = _today):
+        self.retriever, self.generator, self.reranker, self.candidates = retriever, generator, reranker, candidates
+        self.gen_cfg, self.cfg = gen_cfg, serving_cfg
+        self.examples = examples or {}
+        self.today = today
+        self.titles = product_titles(retriever.store)
+        self.docs_by_id: Dict[str, Document] = {d.id: d for d in retriever.store.docs}
+        self.listings: Dict[str, Document] = {}
+        self.questions: Dict[str, List[Document]] = {}
+        for d in retriever.store.docs:
+            if d.doc_type == "product":
+                self.listings[d.asin] = d
+            else:
+                self.questions.setdefault(d.asin, []).append(d)
+        self.asins = set(self.listings) | set(self.questions)
+        self.limiter = RateLimiter(serving_cfg["rate_limit_per_minute"])
+        self.cache: "OrderedDict[Tuple[str, str], AskResponse]" = OrderedDict()
+        self.spent: Tuple[str, int] = (self.today(), 0)
+        self.lock = threading.Lock()
+
+    def health(self) -> Health:
+        self.retriever.dense.count()
+        return Health(status="ok", products=len(self.asins), documents=len(self.retriever.store),
+                      model=self.gen_cfg["model"], prompt_version=PROMPT_VERSION)
+
+    def summary(self, asin: str) -> ProductSummary:
+        if asin not in self.asins:
+            raise UnknownProduct(asin)
+        listing = self.listings.get(asin)
+        return ProductSummary(asin=asin, title=self.titles.get(asin, asin),
+                              brand=(listing.metadata.get("brand_name") or None) if listing else None,
+                              n_questions=len(self.questions.get(asin, [])))
+
+    def featured(self) -> List[ProductSummary]:
+        return [self.summary(a) for a in self.cfg["featured"] if a in self.asins]
+
+    def search_products(self, query: str, limit: Optional[int] = None) -> List[ProductSummary]:
+        k = min(limit or self.cfg["search_limit"], self.cfg["search_limit"])
+        found = self.retriever.retrieve(query, k=k, mode="hybrid", doc_types=["product"])
+        return [self.summary(d.asin) for d in found]
+
+    def product(self, asin: str) -> ProductDetail:
+        base = self.summary(asin)
+        listing = self.listings.get(asin)
+        return ProductDetail(**base.model_dump(), listing=listing.text if listing else None,
+                             questions=[ProductDocument(id=d.id, doc_type=d.doc_type, text=d.text)
+                                        for d in self.questions.get(asin, [])],
+                             example_questions=self.examples.get(asin, []))
+
+    def ask(self, asin: str, question: str) -> AskResponse:
+        started = time.perf_counter()
+        if asin not in self.asins:
+            raise UnknownProduct(asin)
+        question = " ".join(question.split())
+        low, high = self.cfg["question_min_chars"], self.cfg["question_max_chars"]
+        if not low <= len(question) <= high:
+            raise InvalidQuestion(f"The question must be {low} to {high} characters long.")
+        request_id = uuid.uuid4().hex[:12]
+        key = (asin, question.lower())
+        with self.lock:
+            hit = self.cache.get(key)
+            if hit:
+                self.cache.move_to_end(key)
+        if hit:
+            total = round((time.perf_counter() - started) * 1000)
+            response = hit.model_copy(update={"cached": True, "timing_ms": Timing(search=0, generation=0, total=total)})
+            self._log(request_id, asin, question, response, {})
+            return response
+        with self.lock:
+            day, count = self.spent
+            if day == self.today() and count >= self.cfg["daily_answer_cap"]:
+                raise DailyCapReached()
+
+        item = build_item(self.retriever, self.titles, asin, request_id, question, self.gen_cfg["k"],
+                          self.gen_cfg["mode"], self.reranker, self.candidates)
+        searched = time.perf_counter()
+        try:
+            raw, tokens = self.generator.call(item)
+        except Exception as e:
+            logger.error(json.dumps({"event": "ask_failed", "request_id": request_id, "asin": asin,
+                                     "error": f"{type(e).__name__}: {e}"[:300]}))
+            raise ModelUnavailable() from e
+        done = time.perf_counter()
+        status, guard = finalize(raw, item.context_ids)
+        answered = status == "answered"
+        cited = set(raw.cited_doc_ids) if answered else set()
+        response = AskResponse(
+            status=status,
+            answer=raw.answer.strip() if answered else ABSTAIN,
+            yes_no=raw.yes_no if answered and raw.yes_no != "not_yes_no" else None,
+            withdrawn_reason=guard,
+            documents=[AnswerDocument(id=i, doc_type=self.docs_by_id[i].doc_type, text=text, cited=i in cited)
+                       for i, text in item.docs],
+            timing_ms=Timing(search=round((searched - started) * 1000), generation=round((done - searched) * 1000),
+                             total=round((done - started) * 1000)),
+            model=self.gen_cfg["model"], prompt_version=PROMPT_VERSION)
+        with self.lock:
+            day, count = self.spent
+            self.spent = (self.today(), count + 1 if day == self.today() else 1)
+            self.cache[key] = response
+            while len(self.cache) > self.cfg["cache_size"]:
+                self.cache.popitem(last=False)
+        self._log(request_id, asin, question, response, tokens)
+        return response
+
+    def _log(self, request_id: str, asin: str, question: str, r: AskResponse, tokens: Dict[str, int]) -> None:
+        logger.info(json.dumps({
+            "event": "ask", "request_id": request_id, "asin": asin, "question": question, "status": r.status,
+            "withdrawn_reason": r.withdrawn_reason, "cached": r.cached, "cited": sum(d.cited for d in r.documents),
+            "search_ms": r.timing_ms.search, "generation_ms": r.timing_ms.generation, "total_ms": r.timing_ms.total,
+            "input_tokens": tokens.get("input_tokens", 0), "output_tokens": tokens.get("output_tokens", 0),
+        }, ensure_ascii=False))
+
+
+def held_out_examples(questions_path: Path, asins: List[str], per_product: int) -> Dict[str, List[str]]:
+    """Real customer questions that were held out of the index, offered as examples for the featured products."""
+    if not questions_path.exists():
+        return {}
+    out: Dict[str, List[str]] = {a: [] for a in asins}
+    for q in load_questions(questions_path):
+        texts = out.get(q.asin)
+        if texts is not None and len(texts) < per_product and q.question_text not in texts:
+            texts.append(q.question_text)
+    return out
+
+
+def load_service(config_path: str = "config.yaml") -> AskService:
+    full = yaml.safe_load(Path(config_path).read_text())
+    gen_cfg, serving_cfg = full["generation"], full["serving"]
+    retrieval_cfg = dict(full["retrieval"])
+    if os.environ.get("QDRANT_URL"):
+        retrieval_cfg["qdrant_url"] = os.environ["QDRANT_URL"]
+    retriever, reranker, candidates = _search(gen_cfg, retrieval_cfg)
+    generator = make_generator(gen_cfg, timeout=serving_cfg["timeout"], max_retries=serving_cfg["max_retries"])
+    examples = held_out_examples(Path(full["evaluation"]["questions_path"]), serving_cfg["featured"],
+                                 serving_cfg["examples_per_product"])
+    return AskService(retriever, generator, gen_cfg, serving_cfg, examples, reranker, candidates)
