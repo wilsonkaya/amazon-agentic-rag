@@ -5,7 +5,7 @@ export default function ProductPanel({ product }: { product: ProductDetail }) {
   return (
     <section className="card">
       <div className="product-head">
-        <h2>{product.title}</h2>
+        <h2 title={product.title}>{product.title}</h2>
         <span className="badge neutral">{product.n_questions} Q&amp;A</span>
       </div>
       {product.brand && <p className="muted small">{product.brand}</p>}

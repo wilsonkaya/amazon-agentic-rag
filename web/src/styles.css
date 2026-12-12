@@ -55,12 +55,54 @@ body {
 }
 
 .page {
-  max-width: 760px;
+  max-width: 1280px;
   margin: 0 auto;
-  padding: 24px 16px 48px;
+  padding: 12px 16px 24px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.columns,
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin-bottom: 10px;
+}
+
+.placeholder {
+  color: var(--text-3);
+  font-size: 14px;
+  border-style: dashed;
+}
+
+@media (min-width: 760px) {
+  .page {
+    height: 100vh;
+    padding-bottom: 12px;
+  }
+
+  .columns {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  }
+
+  .column {
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
 }
 
 .card {
@@ -71,9 +113,9 @@ body {
 }
 
 h1 {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 600;
-  margin: 0 0 4px;
+  margin: 0;
 }
 
 h2 {
@@ -97,7 +139,6 @@ p {
 .lede {
   color: var(--text-2);
   font-size: 14px;
-  margin-bottom: 14px;
 }
 
 .muted {
@@ -380,4 +421,12 @@ footer {
   .product-head {
     flex-direction: column;
   }
+}
+
+.product-head h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }

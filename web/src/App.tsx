@@ -19,6 +19,13 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
+  const answerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if ((loading || asked || error) && window.matchMedia("(max-width: 759px)").matches) {
+      answerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [loading, asked, error]);
 
   async function selectProduct(asin: string) {
     const turn = ++latest.current;
@@ -63,40 +70,49 @@ export default function App() {
   return (
     <div className="page">
       <header className="card">
-        <h1>Product question answering</h1>
-        <p className="lede">
-          Ask about one product. The answer comes only from its own listing and past customer Q&amp;A, with the
-          sources shown. When they don't answer the question, it says so.
-        </p>
+        <div className="title-row">
+          <h1>Product question answering</h1>
+          <p className="lede">Answers come only from the product's own listing and past customer Q&amp;A.</p>
+        </div>
         <ProductPicker featured={featured} selected={product?.asin ?? null} onSelect={selectProduct} />
       </header>
 
-      {product && (
-        <>
-          <ProductPanel product={product} />
-          <AskBox
-            question={question}
-            onChange={setQuestion}
-            onSubmit={submit}
-            loading={loading}
-            examples={product.example_questions}
-          />
-        </>
-      )}
-
-      {error && (
-        <div className="card error" role="alert">
-          {error}
+      <div className="columns">
+        <div className="column">
+          {product && (
+            <>
+              <ProductPanel product={product} />
+              <AskBox
+                question={question}
+                onChange={setQuestion}
+                onSubmit={submit}
+                loading={loading}
+                examples={product.example_questions}
+              />
+            </>
+          )}
+          <Footer />
         </div>
-      )}
-      {loading && (
-        <div className="card muted" aria-live="polite">
-          Searching this product's documents and writing an answer…
-        </div>
-      )}
-      {asked && <AnswerCard question={asked.question} response={asked.response} />}
 
-      <Footer />
+        <div className="column" ref={answerRef}>
+          {error && (
+            <div className="card error" role="alert">
+              {error}
+            </div>
+          )}
+          {loading && (
+            <div className="card muted" aria-live="polite">
+              Searching this product's documents and writing an answer…
+            </div>
+          )}
+          {asked && <AnswerCard question={asked.question} response={asked.response} />}
+          {!error && !loading && !asked && (
+            <div className="card placeholder">
+              Ask a question, or pick one of the examples. The answer and its sources appear here.
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
