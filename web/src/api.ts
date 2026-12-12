@@ -65,6 +65,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const getFeatured = () => request<ProductSummary[]>("/products/featured");
 
+export const getPopular = () => request<ProductSummary[]>("/products/popular");
+
 export const searchProducts = (query: string, signal?: AbortSignal) =>
   request<ProductSummary[]>(`/products?query=${encodeURIComponent(query)}&limit=8`, { signal });
 

@@ -14,7 +14,7 @@ from src.retrieval.store import DocumentStore
 from tests.test_retrieval import DOCS, HashingEmbedder
 
 GEN_CFG = {"k": 5, "mode": "hybrid", "model": "fake-model"}
-SERVING = {"featured": ["A1", "missing"], "examples_per_product": 2, "question_min_chars": 3,
+SERVING = {"featured": ["A1", "missing"], "popular_products": 2, "examples_per_product": 2, "question_min_chars": 3,
            "question_max_chars": 60, "search_limit": 5, "cache_size": 2, "rate_limit_per_minute": 100,
            "daily_answer_cap": 100, "trust_proxy": False}
 
@@ -171,8 +171,9 @@ def test_examples_come_from_held_out_questions(tmp_path):
     path.write_text("\n".join(json.dumps({
         "question_id": q, "asin": a, "question_text": t, "question_type": "yes-no", "answer_aggregated": "neutral",
         "gold_answers": []}) for q, a, t in rows))
-    assert held_out_examples(path, ["A1"], 2) == {"A1": ["Is it soft?", "Does it shrink?"]}
-    assert held_out_examples(tmp_path / "missing.jsonl", ["A1"], 2) == {}
+    examples = held_out_examples(path, 2)
+    assert examples["A1"] == ["Is it soft?", "Does it shrink?"] and all(len(v) <= 2 for v in examples.values())
+    assert held_out_examples(tmp_path / "missing.jsonl", 2) == {}
 
 
 def test_returned_documents_hide_contact_details_but_the_model_reads_the_original():
@@ -206,3 +207,12 @@ def test_question_with_instructions_is_refused_before_search_and_model(api):
     assert body["status"] == "blocked" and body["answer"] == WARNINGS["instruction_in_question"]
     assert body["withdrawn_reason"] == "instruction_in_question" and body["documents"] == []
     assert generator.calls == 0
+
+
+def test_popular_lists_the_products_with_the_most_questions(api):
+    client, _, _ = api
+    body = client.get("/products/popular").json()
+    counts = [p["n_questions"] for p in body]
+    assert len(body) == 2 and counts == sorted(counts, reverse=True) and counts[0] > 0
+    everyone = [client.get(f"/products/{d.asin}").json()["n_questions"] for d in DOCS if d.doc_type == "product"]
+    assert counts[0] == max(everyone)

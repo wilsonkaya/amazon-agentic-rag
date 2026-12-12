@@ -2,6 +2,7 @@
 
 GET  /health              ready to answer (indexes loaded, Qdrant reachable)
 GET  /products/featured   the showcase products
+GET  /products/popular    the products with the most past questions, for the pick-list
 GET  /products?query=     find a product by its listing
 GET  /products/{asin}     listing, existing Q&A and example questions
 POST /ask                 one grounded answer, or "No answer yet."
@@ -56,6 +57,10 @@ def create_app(service: Optional[AskService] = None) -> FastAPI:
     @app.get("/products/featured", response_model=List[ProductSummary])
     def featured(request: Request):
         return svc(request).featured()
+
+    @app.get("/products/popular", response_model=List[ProductSummary])
+    def popular(request: Request):
+        return svc(request).popular()
 
     @app.get("/products", response_model=List[ProductSummary])
     def search_products(request: Request, query: str = Query(min_length=2, max_length=200),

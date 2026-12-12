@@ -415,6 +415,7 @@ browser / client ──► POST /ask ──► hybrid search (this product) ─�
 |---|---|
 | `GET /health` | Ready to answer: indexes loaded and Qdrant reachable |
 | `GET /products/featured` | The showcase products |
+| `GET /products/popular` | The 15 products with the most past questions, for the page's pick-list |
 | `GET /products?query=` | Find a product by its listing (hybrid search over product documents) |
 | `GET /products/{asin}` | Listing, existing Q&A and example questions |
 | `POST /ask` | One grounded answer, or "No answer yet." |
@@ -451,7 +452,7 @@ Interactive documentation is generated at `/docs`.
 - **One request, no shared state.** The model client was built for batches and kept running totals. Serving uses a single-question call that returns its own token counts, with a 20 s timeout and one retry.
 - **Honest failures.** If the model doesn't respond the API returns 503. It never falls back to an unchecked answer.
 - **Spending protection.** At most 10 questions a minute per visitor and 2,000 new answers a day for everyone together; both return 429. Repeated questions come from an in-memory cache (1,000 answers) and cost nothing.
-- **Example questions are held-out customer questions.** For the featured products they come from the test split, so the index has never seen them.
+- **Example questions are held-out customer questions.** They come from the evaluation questions, which were kept out of the index, so the system has never seen them. 2,567 of the 13,384 products have some, including all 15 in the pick-list; the others show the question box without examples.
 - **One log line per question**, as JSON: product, question, status, timings, token counts. The visitor's address is not logged.
 
 | Status | When |
@@ -468,13 +469,13 @@ Interactive documentation is generated at `/docs`.
 
 ### Demo page
 
-A single page in React and TypeScript (`web/`), built with Vite. It calls the five endpoints above and adds nothing of its own: every answer, source and timing on screen comes from the API.
+A single page in React and TypeScript (`web/`), built with Vite. It calls the six endpoints above and adds nothing of its own: every answer, source and timing on screen comes from the API.
 
 ```
 browser ──► page (Vite, port 5173) ──/api──► API (uvicorn, port 8000) ──► search + answering model
 ```
 
-- **Pick a product:** the two showcase products as buttons, or search all 13,384 by listing.
+- **Pick a product:** the two showcase products as buttons, or one box that does both jobs (a combobox): clicking it opens a list of the 15 products with the most past questions, and typing searches all 13,384 by listing. A visitor who knows no product names can still choose one with a click.
 - **Ask:** type a question or click one of the held-out customer questions.
 - **Answer:** the text, a badge when it is a yes/no question (including "customers disagree"), the timings, and the cited documents in full. The other documents the model read are one click away.
 - **"No answer yet":** says the product's data doesn't answer the question and shows all the documents that were read.

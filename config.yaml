@@ -86,9 +86,11 @@ generation:
     fake_citations: 0
 
 serving:
-  # Shown first on the demo page; their held-out customer questions are offered as examples
+  # Shown first on the demo page
   featured: [B01MDK70V9, B00BAM7F8C]
   examples_per_product: 6
+  # Products with the most past questions, offered in the page's pick-list before the visitor types
+  popular_products: 15
   question_min_chars: 3
   question_max_chars: 300
   # Most products returned by one title search

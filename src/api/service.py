@@ -97,6 +97,9 @@ class AskService:
             else:
                 self.questions.setdefault(d.asin, []).append(d)
         self.asins = set(self.listings) | set(self.questions)
+        ranked = sorted((a for a in self.questions if a in self.listings),
+                        key=lambda a: (-len(self.questions[a]), a))
+        self.popular_asins = ranked[:serving_cfg.get("popular_products", 15)]
         self.limiter = RateLimiter(serving_cfg["rate_limit_per_minute"])
         self.cache: "OrderedDict[Tuple[str, str], AskResponse]" = OrderedDict()
         self.spent: Tuple[str, int] = (self.today(), 0)
@@ -117,6 +120,9 @@ class AskService:
 
     def featured(self) -> List[ProductSummary]:
         return [self.summary(a) for a in self.cfg["featured"] if a in self.asins]
+
+    def popular(self) -> List[ProductSummary]:
+        return [self.summary(a) for a in self.popular_asins]
 
     def search_products(self, query: str, limit: Optional[int] = None) -> List[ProductSummary]:
         k = min(limit or self.cfg["search_limit"], self.cfg["search_limit"])
@@ -205,14 +211,14 @@ class AskService:
         }, ensure_ascii=False))
 
 
-def held_out_examples(questions_path: Path, asins: List[str], per_product: int) -> Dict[str, List[str]]:
-    """Real customer questions that were held out of the index, offered as examples for the featured products."""
+def held_out_examples(questions_path: Path, per_product: int) -> Dict[str, List[str]]:
+    """Real customer questions that were held out of the index, offered as examples for every product that has any."""
     if not questions_path.exists():
         return {}
-    out: Dict[str, List[str]] = {a: [] for a in asins}
+    out: Dict[str, List[str]] = {}
     for q in load_questions(questions_path):
-        texts = out.get(q.asin)
-        if texts is not None and len(texts) < per_product and q.question_text not in texts:
+        texts = out.setdefault(q.asin, [])
+        if len(texts) < per_product and q.question_text not in texts:
             texts.append(q.question_text)
     return out
 
@@ -225,6 +231,5 @@ def load_service(config_path: str = "config.yaml") -> AskService:
         retrieval_cfg["qdrant_url"] = os.environ["QDRANT_URL"]
     retriever, reranker, candidates = _search(gen_cfg, retrieval_cfg)
     generator = make_generator(gen_cfg, timeout=serving_cfg["timeout"], max_retries=serving_cfg["max_retries"])
-    examples = held_out_examples(Path(full["evaluation"]["questions_path"]), serving_cfg["featured"],
-                                 serving_cfg["examples_per_product"])
+    examples = held_out_examples(Path(full["evaluation"]["questions_path"]), serving_cfg["examples_per_product"])
     return AskService(retriever, generator, gen_cfg, serving_cfg, examples, reranker, candidates)
