@@ -27,6 +27,7 @@ data/index/
 data/qdrant_storage/
 data/eval/
 data/generation/
+data/observability/
 
 # --- Vector store / model caches (later features) ---
 vector_store/
@@ -41,6 +42,7 @@ vector_store/
 # --- Editors / OS ---
 .vscode/
 .idea/
+.claude/
 .DS_Store
 
 # --- Front end ---

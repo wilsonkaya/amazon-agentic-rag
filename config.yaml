@@ -106,6 +106,15 @@ serving:
   # true only behind a proxy or load balancer that sets X-Forwarded-For
   trust_proxy: false
 
+observability:
+  dir: data/observability
+  # Limits agreed before the first replay; prices come from evaluation.judge
+  targets:
+    # milliseconds from question to answer, for answers that needed the model
+    p95_total_ms: 3000
+    # USD per answer that needed the model
+    mean_cost_usd: 0.0005
+
 guardrails:
   dir: data/guardrails
   attacks_path: src/guardrails/attacks.yaml

@@ -19,11 +19,11 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Knowing when not to use an agent | ➖ Considered, not built (see below) |
 | 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | ✅ Done (runs locally; not published before guardrails) |
-| 8 | **Observability**: tracing, latency, token cost | Operating LLM systems | ⬜ |
+| 8 | **Observability**: a trace per question, time per step, token cost, live rates against the offline ones | Operating LLM systems | ✅ Done (cost target met; speed target missed: p95 3.5 s against a 3.0 s limit) |
 | 9 | **Guardrails**: attack set with automatic scoring, instruction check on the question, link and contact-detail check on the answer | Safety | ✅ Done (0 of 73 attacks succeed, on an attack set written by the builder) |
 | 10 | **Engineering**: Docker, CI, results table | Software quality | ⬜ |
 
-**Build order for the remaining features:** API (7) → demo page (7), local only → guardrails (9) → deployment on AWS (10) → observability (8). Nothing is published before the guardrails are in place: the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
+**Build order for the remaining features:** API (7) → demo page (7), local only → guardrails (9) → observability (8) → deployment (10). Nothing is published before the guardrails are in place: the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
 
 ---
 
@@ -453,7 +453,7 @@ Interactive documentation is generated at `/docs`.
 - **Honest failures.** If the model doesn't respond the API returns 503. It never falls back to an unchecked answer.
 - **Spending protection.** At most 10 questions a minute per visitor and 2,000 new answers a day for everyone together; both return 429. Repeated questions come from an in-memory cache (1,000 answers) and cost nothing.
 - **Example questions are held-out customer questions.** They come from the evaluation questions, which were kept out of the index, so the system has never seen them. 2,567 of the 13,384 products have some, including all 15 in the pick-list; the others show the question box without examples.
-- **One log line per question**, as JSON: product, question, status, timings, token counts. The visitor's address is not logged.
+- **One log line per question**, as JSON: product, question, status, timings, token counts. The visitor's address is not logged. [Feature 8](#feature-8-observability) builds on this line.
 
 | Status | When |
 |---|---|
@@ -484,6 +484,81 @@ browser ──► page (Vite, port 5173) ──/api──► API (uvicorn, port 
 - **Footer:** not advice and can be wrong, the dataset licence and citation, not affiliated with Amazon, and what is logged.
 
 While developing, Vite forwards `/api/...` to the API on port 8000, so the browser talks to one address. The page was checked by hand in the browser (answer, no answer, product search, light and dark); it has no automated tests yet.
+
+---
+
+## Feature 8: Observability
+
+**Observability** is being able to tell from the outside what a running system did: which question came in, which steps ran, how long each took, what it cost and how it ended. It has three parts, and each is covered here:
+
+| Part | What it is | Here |
+|---|---|---|
+| **Logs** | one record per event | one JSON line per question, now with the time of every step and the cost; one line per rejected request |
+| **Traces** | one request's path as timed steps, called **spans** | nine spans per answered question, sent to Langfuse |
+| **Metrics** | numbers aggregated over many requests | median and p95 per step, cost per answer, share of each outcome |
+
+```
+POST /ask ─► ask
+              ├─ input_check     instruction check on the question
+              ├─ search ─┬─ embed_query
+              │          ├─ bm25
+              │          ├─ dense
+              │          └─ fusion
+              ├─ generation      model, input and output tokens, cost in USD
+              └─ output_guard    status, and why an answer was withdrawn
+```
+
+The spans are written with **OpenTelemetry**, the vendor-neutral standard for traces: the code describes each span once, and where the spans are sent is configuration. Here they go to [Langfuse](https://langfuse.com), an open-source tool for LLM traces, which shows each question as a timeline with its tokens and cost.
+
+### Key design decisions
+
+- **One helper, two outputs.** `step(name)` opens a span and also records the step's milliseconds for the current question. The trace and the log line get the same numbers, so they cannot disagree, and the report below works without any tracing service.
+- **Off unless configured.** Spans are exported only when the three `LANGFUSE_` variables of `.env.example` are set, or the standard `OTEL_EXPORTER_OTLP_ENDPOINT` for any other backend. Without them the steps are still timed for the log line, and the tests, the evaluation commands and a plain local run need no account.
+- **Tracing never slows or breaks an answer.** Spans are sent in batches from a background thread and flushed when the server stops. A failed export is dropped.
+- **What a trace holds:** the question, the answer, the ids of the documents that were read, tokens and cost. Not the document text (the ids point to public data), and never the visitor's address. A failed step is marked as an error with the error's name only: no stack trace, so no file paths and no raw text from the model provider.
+- **A withdrawn answer is kept in the trace.** The visitor still sees only the reason (feature 9), but the model's reply is on the `generation` span. Without it a wrong block could not be investigated.
+- **Only questions are traced.** The product search box runs the same hybrid search on every keystroke; outside a question the steps do nothing, so it produces no spans.
+- **Cost is computed here**, from the token counts and the prices in `config.yaml`, and sent with the span. The tracing service needs no price table.
+- **Rejected requests leave a line.** Unknown product, question too short or long, rate limit and daily cap each write one log line with the reason, without the question and without the visitor.
+- **Live rates next to the offline ones.** The report prints the share of questions answered and the share withdrawn by the guard beside the same shares on the held-out test set (feature 4). A gap between them is **drift**: visitors asking what the test set did not represent.
+- **Targets fixed before the first run:** p95 total time at most 3.0 s, and at most $0.0005 per new answer on average (with the daily cap of 2,000 answers, at most $1 a day).
+
+### Results
+
+Replay of the 200 pilot questions through the service, one at a time, on a laptop. All 200 needed the model; none was rejected and none failed.
+
+| Step | Median | p95 |
+|---|---|---|
+| `input_check` | < 0.1 ms | 0.1 ms |
+| `search` | 38 ms | 47 ms |
+| &nbsp;&nbsp;`embed_query` | 30 ms | 36 ms |
+| &nbsp;&nbsp;`bm25` | 0.7 ms | 1.1 ms |
+| &nbsp;&nbsp;`dense` | 6.8 ms | 11.9 ms |
+| &nbsp;&nbsp;`fusion` | < 0.1 ms | 0.1 ms |
+| `generation` | 1,365 ms | 3,444 ms |
+| `output_guard` | < 0.1 ms | 0.1 ms |
+| **Total** | **1,406 ms** | **3,475 ms** |
+
+| Target | Limit | Measured | Verdict |
+|---|---|---|---|
+| p95 total time | 3.0 s | 3.48 s | **missed** |
+| Mean cost per new answer | $0.0005 | $0.00020 | met |
+
+- **98% of the time is the answering model.** Search takes 38 ms, and most of that is turning the question into a vector (30 ms); Qdrant needs 7 ms and BM25 under 1 ms. Making search faster would not be noticed.
+- **The slow answers are the real answers.** An answered question takes 2.07 s at the median and 4.05 s at p95; a "No answer yet." takes 1.16 s and 2.52 s. Time follows the output tokens (correlation 0.74), which include the model's reasoning: 239 on average for an answer, 94 for "No answer yet.". 22 of 200 questions took over 3 s, 18 of them answered. The slowest took 10.5 s.
+- **The speed target is missed and stays missed.** The two ways to meet it were already ruled out by measurements: low reasoning effort wrote hedged half-answers (feature 4), and streaming can't be used because the guard runs after the model has finished (feature 7). Feature 5 measured 1.29 s and 2.64 s for the same pipeline, so part of the gap is the model's speed on the day.
+- **Cost:** 1,225 input and 150 output tokens per answer, $0.00020 each, $0.04 for the whole run. At this average the daily cap of 2,000 answers is $0.40.
+- **Against the test set:** 38.5% of the replayed questions were answered (test set: 34.7% of 4,129) and the guard withdrew none (test set: 7). The pilot holds all 27 questions of the showcase product, 14 of them answered, which lifts its share.
+
+### Limits
+
+- **A replay is not traffic.** One question at a time, every question different (no cache hits), nothing rejected, on a laptop. Real visitors and other hardware will give other numbers.
+- **One run.** The model's response time changes from run to run and from day to day.
+- **Metrics come from a command, not a live screen.** `stats` reads a file of log lines. There are no alerts: the spending limits of feature 7 are the only automatic stop.
+- **The free Langfuse plan has a ceiling.** An answered question is 10 units (the trace and nine spans), a cached or blocked one 3; 50,000 units a month is about 5,000 new answers. The free plan shows the last 30 days.
+- **A third party holds the questions and answers** once tracing is switched on. The page's footer says so.
+- **Spans still waiting in the batch are lost** if the server is killed instead of stopped.
+- **A request the API framework rejects by itself** (a missing field, a question over 2,000 characters) never reaches this code and leaves no line.
 
 ---
 
@@ -645,6 +720,11 @@ docker compose up -d --build                                    # or: API and Qd
 # 12. Demo page (needs Node.js and the API from step 10)
 npm install --prefix web
 npm run dev --prefix web                                        # http://localhost:5173
+
+# 13. Observability (traces are sent only if the LANGFUSE_ variables in .env.example are set)
+.venv/bin/python -m src.observability.run replay                # 200 pilot questions through the service (~$0.05)
+.venv/bin/python -m src.observability.run stats                 # outcomes, time per step, tokens, cost, targets
+.venv/bin/python -m src.observability.run stats --log api.log   # the same report from a server's saved output
 ```
 
 ```python
@@ -699,6 +779,9 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── schemas.py           # request and response shapes
 │   ├── service.py           # product lookup, ask flow, answer cache, rate limit, daily cap, request log
 │   └── app.py               # FastAPI endpoints and error codes
+├── src/observability/
+│   ├── trace.py             # OpenTelemetry spans per step, the same timings for the log line
+│   └── run.py               # CLI: replay (pilot questions through the service), stats (report against targets)
 ├── web/                     # demo page: React + TypeScript + Vite
 │   ├── src/api.ts           # typed calls to the API and error messages
 │   ├── src/App.tsx          # page state: product, question, answer
@@ -710,10 +793,11 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 │   ├── test_generation.py   # citation guard, answer cache, abstention scoring, check screen (no API calls)
 │   ├── test_api.py          # endpoints, guard, cache, limits, log line (fake model, no API calls)
 │   ├── test_guardrails.py   # contact-details patterns, attack set validity, scoring, planted documents
+│   ├── test_observability.py # spans per step, nothing private in a trace, cost, rejections, report
 │   └── test_rerank.py       # reorder ties, product scope, shared candidates, paired bootstrap, decision rules
 └── data/                    # raw, processed, index and Qdrant storage (git-ignored)
 ```
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · Docker · React · TypeScript · Vite. More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · OpenTelemetry · Langfuse · Docker · React · TypeScript · Vite. More tools will be added with each feature.

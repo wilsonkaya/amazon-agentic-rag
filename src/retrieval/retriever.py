@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 import numpy as np
 from qdrant_client import QdrantClient
 
+from src.observability.trace import step
 from src.pipeline.models import Document
 from src.retrieval.bm25_index import BM25Index
 from src.retrieval.dense_index import DenseIndex, build_filter, make_client
@@ -123,11 +124,16 @@ class Retriever:
             ranked = self._dense_search(self._embed(query), k, **filters)
         elif mode == "hybrid":
             pool = max(k, self.candidate_pool)
-            lexical = self._bm25_search(query, pool, **filters)
-            semantic = self._dense_search(self._embed(query), pool, **filters)
-            ranked = reciprocal_rank_fusion(
-                [[i for i, _ in lexical], [i for i, _ in semantic]], k=self.rrf_k
-            )[:k]
+            with step("embed_query"):
+                vector = self._embed(query)
+            with step("bm25"):
+                lexical = self._bm25_search(query, pool, **filters)
+            with step("dense"):
+                semantic = self._dense_search(vector, pool, **filters)
+            with step("fusion"):
+                ranked = reciprocal_rank_fusion(
+                    [[i for i, _ in lexical], [i for i, _ in semantic]], k=self.rrf_k
+                )[:k]
         else:
             raise ValueError(f"Unknown mode: {mode}")
         return [self._result(i, score, rank) for rank, (i, score) in enumerate(ranked, start=1)]
@@ -139,7 +145,8 @@ class Retriever:
         if reranker is None:
             return self.retrieve(question, k=k, mode=mode, asins=[asin])
         pool = self.retrieve(question, k=max(k, candidates), mode=mode, asins=[asin])
-        scores = reranker.score(question, [d.text for d in pool])
+        with step("rerank"):
+            scores = reranker.score(question, [d.text for d in pool])
         kept = order_by_scores(pool, scores, k)
         by_id = dict(zip((d.id for d in pool), scores))
         return [d.model_copy(update={"score": by_id[d.id], "rank": r}) for r, d in enumerate(kept, start=1)]

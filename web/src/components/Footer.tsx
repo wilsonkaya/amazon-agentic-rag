@@ -15,8 +15,8 @@ export default function Footer() {
         , NAACL 2021.
       </p>
       <p>
-        An independent project, not affiliated with or endorsed by Amazon. Questions are logged to improve the system,
-        without your address.
+        An independent project, not affiliated with or endorsed by Amazon. Questions and answers are logged to improve
+        the system and stored with a tracing service (Langfuse), without your address.
       </p>
     </footer>
   );

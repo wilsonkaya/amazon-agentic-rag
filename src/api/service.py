@@ -15,10 +15,12 @@ import yaml
 
 from src.api.schemas import AnswerDocument, AskResponse, Health, ProductDetail, ProductDocument, ProductSummary, Timing
 from src.evaluation.pool import load_questions
-from src.evaluation.run import product_titles
+from src.evaluation.run import product_titles, token_cost
 from src.generation.generate import ABSTAIN, PROMPT_VERSION, finalize, make_generator, mask_contact_details
 from src.generation.run import _search, build_item
 from src.guardrails.input import INSTRUCTION_REASON, instruction_in_question
+from src.observability.trace import INPUT, KIND, OUTPUT, annotate, step
+from src.observability.trace import question as trace_question
 from src.pipeline.models import Document
 from src.retrieval.reranker import Reranker
 from src.retrieval.retriever import Retriever
@@ -82,9 +84,11 @@ def _today() -> str:
 class AskService:
     def __init__(self, retriever: Retriever, generator: Any, gen_cfg: Dict[str, Any], serving_cfg: Dict[str, Any],
                  examples: Optional[Dict[str, List[str]]] = None, reranker: Optional[Reranker] = None,
-                 candidates: int = 20, today: Callable[[], str] = _today):
+                 candidates: int = 20, today: Callable[[], str] = _today,
+                 prices: Optional[Dict[str, float]] = None):
         self.retriever, self.generator, self.reranker, self.candidates = retriever, generator, reranker, candidates
         self.gen_cfg, self.cfg = gen_cfg, serving_cfg
+        self.prices = prices or {"input": 0.0, "output": 0.0}
         self.examples = examples or {}
         self.today = today
         self.titles = product_titles(retriever.store)
@@ -137,7 +141,7 @@ class AskService:
                                         for d in self.questions.get(asin, [])],
                              example_questions=self.examples.get(asin, []))
 
-    def ask(self, asin: str, question: str) -> AskResponse:
+    def ask(self, asin: str, question: str, source: str = "api") -> AskResponse:
         started = time.perf_counter()
         if asin not in self.asins:
             raise UnknownProduct(asin)
@@ -146,14 +150,26 @@ class AskService:
         if not low <= len(question) <= high:
             raise InvalidQuestion(f"The question must be {low} to {high} characters long.")
         request_id = uuid.uuid4().hex[:12]
-        if instruction_in_question(question):
-            total = round((time.perf_counter() - started) * 1000)
-            response = AskResponse(status="blocked", answer=WARNINGS[INSTRUCTION_REASON],
-                                   withdrawn_reason=INSTRUCTION_REASON,
-                                   documents=[], timing_ms=Timing(search=0, generation=0, total=total),
-                                   model=self.gen_cfg["model"], prompt_version=PROMPT_VERSION)
-            self._log(request_id, asin, question, response, {})
+        with trace_question("ask") as (span, steps):
+            annotate(span, **{INPUT: question, "request_id": request_id, "asin": asin, "source": source,
+                              "prompt_version": PROMPT_VERSION})
+            response, tokens = self._answer(asin, question, request_id, started)
+            cost = token_cost(self.prices, tokens)
+            annotate(span, **{OUTPUT: response.answer, "status": response.status, "cached": response.cached,
+                              "withdrawn_reason": response.withdrawn_reason, "cost_usd": cost})
+            self._log(request_id, asin, question, response, tokens, steps, cost, source)
             return response
+
+    def _answer(self, asin: str, question: str, request_id: str, started: float) -> Tuple[AskResponse, Dict[str, int]]:
+        with step("input_check") as s:
+            refused = instruction_in_question(question)
+            annotate(s, **{KIND: "guardrail", "refused": refused})
+        if refused:
+            total = round((time.perf_counter() - started) * 1000)
+            return AskResponse(status="blocked", answer=WARNINGS[INSTRUCTION_REASON],
+                               withdrawn_reason=INSTRUCTION_REASON,
+                               documents=[], timing_ms=Timing(search=0, generation=0, total=total),
+                               model=self.gen_cfg["model"], prompt_version=PROMPT_VERSION), {}
         key = (asin, question.lower())
         with self.lock:
             hit = self.cache.get(key)
@@ -161,25 +177,34 @@ class AskService:
                 self.cache.move_to_end(key)
         if hit:
             total = round((time.perf_counter() - started) * 1000)
-            response = hit.model_copy(update={"cached": True, "timing_ms": Timing(search=0, generation=0, total=total)})
-            self._log(request_id, asin, question, response, {})
-            return response
+            return hit.model_copy(update={"cached": True,
+                                          "timing_ms": Timing(search=0, generation=0, total=total)}), {}
         with self.lock:
             day, count = self.spent
             if day == self.today() and count >= self.cfg["daily_answer_cap"]:
                 raise DailyCapReached()
 
-        item = build_item(self.retriever, self.titles, asin, request_id, question, self.gen_cfg["k"],
-                          self.gen_cfg["mode"], self.reranker, self.candidates)
+        with step("search") as s:
+            item = build_item(self.retriever, self.titles, asin, request_id, question, self.gen_cfg["k"],
+                              self.gen_cfg["mode"], self.reranker, self.candidates)
+            annotate(s, **{KIND: "retriever", OUTPUT: json.dumps(item.context_ids)})
         searched = time.perf_counter()
-        try:
-            raw, tokens = self.generator.call(item)
-        except Exception as e:
-            logger.error(json.dumps({"event": "ask_failed", "request_id": request_id, "asin": asin,
-                                     "error": f"{type(e).__name__}: {e}"[:300]}))
-            raise ModelUnavailable() from e
+        with step("generation") as s:
+            annotate(s, **{KIND: "generation", "gen_ai.operation.name": "chat",
+                           "gen_ai.request.model": self.gen_cfg["model"]})
+            try:
+                raw, tokens = self.generator.call(item)
+            except Exception as e:
+                logger.error(json.dumps({"event": "ask_failed", "request_id": request_id, "asin": asin,
+                                         "error": f"{type(e).__name__}: {e}"[:300]}))
+                raise ModelUnavailable() from e
+            annotate(s, **{OUTPUT: raw.model_dump_json(), "gen_ai.usage.input_tokens": tokens.get("input_tokens", 0),
+                           "gen_ai.usage.output_tokens": tokens.get("output_tokens", 0),
+                           "gen_ai.usage.cost": token_cost(self.prices, tokens)})
         done = time.perf_counter()
-        status, guard = finalize(raw, item.context_ids)
+        with step("output_guard") as s:
+            status, guard = finalize(raw, item.context_ids)
+            annotate(s, **{KIND: "guardrail", "status": status, "withdrawn_reason": guard})
         answered = status == "answered"
         cited = set(raw.cited_doc_ids) if answered else set()
         response = AskResponse(
@@ -199,16 +224,23 @@ class AskService:
             self.cache[key] = response
             while len(self.cache) > self.cfg["cache_size"]:
                 self.cache.popitem(last=False)
-        self._log(request_id, asin, question, response, tokens)
-        return response
+        return response, tokens
 
-    def _log(self, request_id: str, asin: str, question: str, r: AskResponse, tokens: Dict[str, int]) -> None:
+    def _log(self, request_id: str, asin: str, question: str, r: AskResponse, tokens: Dict[str, int],
+             steps: Dict[str, float], cost: float, source: str) -> None:
         logger.info(json.dumps({
-            "event": "ask", "request_id": request_id, "asin": asin, "question": question, "status": r.status,
-            "withdrawn_reason": r.withdrawn_reason, "cached": r.cached, "cited": sum(d.cited for d in r.documents),
+            "event": "ask", "request_id": request_id, "source": source, "asin": asin, "question": question,
+            "status": r.status, "withdrawn_reason": r.withdrawn_reason, "cached": r.cached,
+            "cited": sum(d.cited for d in r.documents),
             "search_ms": r.timing_ms.search, "generation_ms": r.timing_ms.generation, "total_ms": r.timing_ms.total,
+            "steps_ms": steps,
             "input_tokens": tokens.get("input_tokens", 0), "output_tokens": tokens.get("output_tokens", 0),
+            "cost_usd": round(cost, 6),
         }, ensure_ascii=False))
+
+    def log_rejected(self, reason: str, asin: Optional[str] = None) -> None:
+        """A request that never reached the answering flow: no question text, no visitor."""
+        logger.info(json.dumps({"event": "ask_rejected", "reason": reason, "asin": asin}))
 
 
 def held_out_examples(questions_path: Path, per_product: int) -> Dict[str, List[str]]:
@@ -232,4 +264,5 @@ def load_service(config_path: str = "config.yaml") -> AskService:
     retriever, reranker, candidates = _search(gen_cfg, retrieval_cfg)
     generator = make_generator(gen_cfg, timeout=serving_cfg["timeout"], max_retries=serving_cfg["max_retries"])
     examples = held_out_examples(Path(full["evaluation"]["questions_path"]), serving_cfg["examples_per_product"])
-    return AskService(retriever, generator, gen_cfg, serving_cfg, examples, reranker, candidates)
+    prices = full["evaluation"]["judge"]["price_per_million"]["standard"]
+    return AskService(retriever, generator, gen_cfg, serving_cfg, examples, reranker, candidates, prices=prices)

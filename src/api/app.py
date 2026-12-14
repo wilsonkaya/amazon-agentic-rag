@@ -18,6 +18,7 @@ from src.api.schemas import AskRequest, AskResponse, Health, ProductDetail, Prod
 from src.api.service import (
     AskService, DailyCapReached, InvalidQuestion, ModelUnavailable, UnknownProduct, load_service,
 )
+from src.observability.trace import setup_tracing, stop_tracing
 
 
 def _visitor(request: Request, trust_proxy: bool) -> str:
@@ -37,8 +38,14 @@ def create_app(service: Optional[AskService] = None) -> FastAPI:
             log.addHandler(handler)
             log.setLevel(logging.INFO)
             log.propagate = False
-        app.state.service = service or load_service(os.environ.get("CONFIG_PATH", "config.yaml"))
+        if service is None:
+            app.state.service = load_service(os.environ.get("CONFIG_PATH", "config.yaml"))
+            setup_tracing()
+        else:
+            app.state.service = service
         yield
+        if service is None:
+            stop_tracing()
 
     app = FastAPI(title="Product question answering", lifespan=lifespan,
                   description="Answers a shopper's question from the product's own listing and past Q&A, "
@@ -78,14 +85,18 @@ def create_app(service: Optional[AskService] = None) -> FastAPI:
     def ask(request: Request, body: AskRequest):
         service = svc(request)
         if not service.limiter.allow(_visitor(request, service.cfg["trust_proxy"])):
+            service.log_rejected("rate_limit")
             raise HTTPException(429, "Too many questions. Please wait a minute.", headers={"Retry-After": "60"})
         try:
             return service.ask(body.asin, body.question)
         except UnknownProduct:
+            service.log_rejected("unknown_product", body.asin)
             raise HTTPException(404, f"Unknown product: {body.asin}")
         except InvalidQuestion as e:
+            service.log_rejected("invalid_question", body.asin)
             raise HTTPException(422, str(e))
         except DailyCapReached:
+            service.log_rejected("daily_cap", body.asin)
             raise HTTPException(429, "The demo has reached its daily limit. Please come back tomorrow.")
         except ModelUnavailable:
             raise HTTPException(503, "The answering model did not respond. Please try again.")

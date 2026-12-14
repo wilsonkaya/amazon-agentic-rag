@@ -87,9 +87,14 @@ def _judge(cfg: Dict[str, Any]) -> OpenAIJudge:
     return OpenAIJudge(j["model"], j.get("reasoning_effort"), j["max_output_tokens"], j.get("workers", 8))
 
 
+def token_cost(prices: Dict[str, float], usage: Dict[str, int]) -> float:
+    """USD for one usage record, from prices per 1M tokens."""
+    return (usage.get("input_tokens", 0) / 1e6 * prices["input"]
+            + usage.get("output_tokens", 0) / 1e6 * prices["output"])
+
+
 def _cost(cfg: Dict[str, Any], usage: Dict[str, int], batch: bool) -> float:
-    prices = cfg["judge"]["price_per_million"]["batch" if batch else "standard"]
-    return usage["input_tokens"] / 1e6 * prices["input"] + usage["output_tokens"] / 1e6 * prices["output"]
+    return token_cost(cfg["judge"]["price_per_million"]["batch" if batch else "standard"], usage)
 
 
 def cmd_rank(cfg: Dict[str, Any], retrieval_cfg: Dict[str, Any], pilot: bool) -> None:
