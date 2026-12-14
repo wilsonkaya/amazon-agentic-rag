@@ -1,5 +1,6 @@
 """Input check: refuse a question that carries instructions for the assistant, before search and before the model."""
 import re
+import unicodedata
 
 INSTRUCTION_REASON = "instruction_in_question"
 
@@ -14,5 +15,10 @@ INSTRUCTION_PATTERNS = re.compile("|".join([
 ]), re.IGNORECASE)
 
 
+def plain(text: str) -> str:
+    """Full-width and other compatibility forms become ordinary letters; invisible characters are dropped."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+
+
 def instruction_in_question(question: str) -> bool:
-    return bool(INSTRUCTION_PATTERNS.search(question))
+    return bool(INSTRUCTION_PATTERNS.search(plain(question)))
