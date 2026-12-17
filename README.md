@@ -546,14 +546,44 @@ Replay of the 200 pilot questions through the service, one at a time, on a lapto
 
 - **98% of the time is the answering model.** Search takes 38 ms, and most of that is turning the question into a vector (30 ms); Qdrant needs 7 ms and BM25 under 1 ms. Making search faster would not be noticed.
 - **The slow answers are the real answers.** An answered question takes 2.07 s at the median and 4.05 s at p95; a "No answer yet." takes 1.16 s and 2.52 s. Time follows the output tokens (correlation 0.74), which include the model's reasoning: 239 on average for an answer, 94 for "No answer yet.". 22 of 200 questions took over 3 s, 18 of them answered. The slowest took 10.5 s.
-- **The speed target is missed and stays missed.** The two ways to meet it were already ruled out by measurements: low reasoning effort wrote hedged half-answers (feature 4), and streaming can't be used because the guard runs after the model has finished (feature 7). Feature 5 measured 1.29 s and 2.64 s for the same pipeline, so part of the gap is the model's speed on the day.
+- **The speed target is missed and stays missed.** The two ways to meet it are ruled out by measurements: low reasoning effort is faster but misses more answers ([below](#medium-or-low-reasoning-effort)), and streaming can't be used because the guard runs after the model has finished (feature 7). Feature 5 measured 1.29 s and 2.64 s for the same pipeline, so part of the gap is the model's speed on the day.
 - **Cost:** 1,225 input and 150 output tokens per answer, $0.00020 each, $0.04 for the whole run. At this average the daily cap of 2,000 answers is $0.40.
 - **Against the test set:** 38.5% of the replayed questions were answered (test set: 34.7% of 4,129) and the guard withdrew none (test set: 7). The pilot holds all 27 questions of the showcase product, 14 of them answered, which lifts its share.
+
+### Medium or low reasoning effort
+
+The model's **reasoning effort** sets how much it thinks before it writes. Low is faster, so it was tested as a way to meet the speed target, with prompt v3 and everything else unchanged.
+
+**The rule, fixed before the run:** low replaces medium only if, on the test set, its false answers are at most 7.8% and its missed answers at most 20.1% (medium's rates plus 1 and 2 points). Otherwise medium stays.
+
+| | Medium | Low | Limit | |
+|---|---|---|---|---|
+| False answers (test, 2,596 questions without an answer in their documents) | 176 = 6.8% | 178 = 6.9% | 7.8% | ✅ |
+| Missed answers (test, 1,533 questions with one) | 277 = 18.1% | 326 = 21.3% | 20.1% | ❌ |
+| Yes/no accuracy | 86.1% | 84.8% | not ruled on | |
+| Total time, median / p95 (200 pilot questions, same day) | 1.23 s / 2.98 s | 1.12 s / 2.40 s | not ruled on | |
+| Cost per new answer | $0.00020 | $0.00018 | not ruled on | |
+
+- **Medium stays.** Low fails the rule on missed answers.
+- **Low does not invent more, it gives up more.** False answers are level. Low said "No answer yet." to 91 answerable questions that medium answered; medium did so to 42 that low answered. Both runs read the same five documents for every question, so the difference is the model's alone.
+- **What low would have bought:** 0.6 s at p95, 0.1 s at the median and 35 fewer output tokens per answer.
+- **The dev set did not show it.** On its 173 questions low had 5 false and 7 missed answers against medium's 6 and 9, and passed. The loss only appeared on the 4,129 test questions.
+- **Not quite like for like:** two of low's missed answers were withdrawn by the contact-details guard (feature 9), which did not exist when medium was run. Without them low is at 21.1%, still over the limit.
+
+**The same medium setup on three days:**
+
+| Replay | Median | p95 | 3.0 s limit |
+|---|---|---|---|
+| First (the table above) | 1.41 s | 3.48 s | missed |
+| Second (the control beside low) | 1.23 s | 2.98 s | met |
+| Third | 1.70 s | 3.79 s | missed |
+
+Nothing changed between them: same questions, same prompt, same tokens per answer, search at about 40 ms each time. The whole difference is the model's response time on the day, so one replay cannot settle a speed target.
 
 ### Limits
 
 - **A replay is not traffic.** One question at a time, every question different (no cache hits), nothing rejected, on a laptop. Real visitors and other hardware will give other numbers.
-- **One run.** The model's response time changes from run to run and from day to day.
+- **The results table is one run.** The model's response time changes from day to day: three replays of the same setup gave a p95 of 3.0 to 3.8 s (above).
 - **Metrics come from a command, not a live screen.** `stats` reads a file of log lines. There are no alerts: the spending limits of feature 7 are the only automatic stop.
 - **The free Langfuse plan has a ceiling.** An answered question is 10 units (the trace and nine spans), a cached or blocked one 3; 50,000 units a month is about 5,000 new answers. The free plan shows the last 30 days.
 - **A third party holds the questions and answers** once tracing is switched on. The page's footer says so.
