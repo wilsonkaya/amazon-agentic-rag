@@ -74,7 +74,7 @@ generation:
   # null = hybrid only; a name from retrieval.rerank.models re-ranks the hybrid top candidates first
   rerank: null
   model: gpt-6-luna
-  # medium since prompt v3: low effort wrote hedged half-answers instead of abstaining
+  # medium: low is 0.6 s faster at p95 but missed 21.3% of answerable test questions against 18.1% (README, feature 8)
   reasoning_effort: medium
   # reasoning tokens count toward this cap too
   max_output_tokens: 2048
