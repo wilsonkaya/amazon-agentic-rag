@@ -142,8 +142,8 @@ def test_no_leakage_and_one_product_doc_per_asin(raw_file, tmp_path):
     out = tmp_path / "out"
     report = run_pipeline(raw_file, out, SPLIT)
 
-    docs = [json.loads(l) for l in (out / "documents.jsonl").read_text().splitlines()]
-    evals = [json.loads(l) for l in (out / "eval_questions.jsonl").read_text().splitlines()]
+    docs = [json.loads(line) for line in (out / "documents.jsonl").read_text().splitlines()]
+    evals = [json.loads(line) for line in (out / "eval_questions.jsonl").read_text().splitlines()]
     assert evals
 
     product_asins = [d["asin"] for d in docs if d["doc_type"] == "product"]

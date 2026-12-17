@@ -1,5 +1,7 @@
 # Amazon Agentic RAG: Product Question Answering
 
+[![CI](https://github.com/wilsonkaya/amazon-agentic-rag/actions/workflows/ci.yml/badge.svg)](https://github.com/wilsonkaya/amazon-agentic-rag/actions/workflows/ci.yml)
+
 An end-to-end **Retrieval-Augmented Generation (RAG)** system that answers new customer questions about Amazon products. It uses the product's own listing plus what other customers already said about it.
 
 The project is built one feature at a time. Each stage is measured against a held-out test set, so every design choice is backed by numbers rather than demos. That includes the choice not to add an agent: the project set out to be agentic, and the measurements showed a fixed pipeline is the better fit ([feature 6](#feature-6-agentic-layer-considered-not-built)).
@@ -21,7 +23,7 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | ✅ Done (runs locally; not published before guardrails) |
 | 8 | **Observability**: a trace per question, time per step, token cost, live rates against the offline ones | Operating LLM systems | ✅ Done (cost target met; speed target missed: p95 3.5 s against a 3.0 s limit) |
 | 9 | **Guardrails**: attack set with automatic scoring, instruction check on the question, link and contact-detail check on the answer | Safety | ✅ Done (0 of 76 attacks succeed, on an attack set written by the builder) |
-| 10 | **Engineering**: Docker, CI, results table | Software quality | ⬜ |
+| 10 | **Engineering**: Docker, CI, results table | Software quality | 🔨 In progress (CI done; results table open) |
 
 **Build order for the remaining features:** API (7) → demo page (7), local only → guardrails (9) → observability (8) → deployment (10). Nothing is published before the guardrails are in place: the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
 
@@ -689,6 +691,33 @@ Third run, by group:
 
 ---
 
+## Feature 10: Engineering
+
+### CI
+
+**Continuous integration (CI)** means a server runs the project's checks on every push, so a broken commit shows up without anyone remembering to run them. Here that is GitHub Actions: each **job** below starts on a fresh machine.
+
+| Job | What it runs | When |
+|---|---|---|
+| Tests | `pytest` on Python 3.12 | every push to `main`, every pull request |
+| Lint | `ruff check .` | same |
+| Page | `npm ci`, then the TypeScript type check and the Vite build | same |
+| Docker image | `docker build`, nothing uploaded | only when `Dockerfile`, `.dockerignore` or `requirements.txt` change |
+
+### Key design decisions
+
+- **The test job installs the full `requirements.txt`**, with CPU-only PyTorch as in the Dockerfile. The tests themselves use a fake embedder and an in-memory Qdrant and would pass without PyTorch, but a second, shorter dependency list would have to be kept in step with the first.
+- **A narrow lint rule set.** A **linter** reads code for mistakes without running it. Ruff checks for unused imports, undefined names, syntax errors and a few error-prone patterns (`E4`, `E7`, `E9`, `F`). Its full default set gave 488 findings on this code, almost all of them older type-hint spelling (`List[str]` for `list[str]`), so it was left out.
+- **The image is built only when its inputs change.** It takes minutes, and a change to `src/` cannot break the build: the Dockerfile only copies it.
+- **No secrets and no paid calls.** Evaluation, generation and the attack set need the OpenAI key, Qdrant and the dataset, so they stay local commands.
+
+### Limits
+
+- `requirements.txt` gives version ranges, not exact versions. A new release of a library can fail CI with no change in this repository.
+- CI does not start the API or open the page. It shows that the code passes its tests and builds, not that the running system answers.
+
+---
+
 ## Quickstart
 
 ```bash
@@ -711,6 +740,7 @@ docker compose up -d
 
 # 6. Tests (no Docker or API key needed)
 .venv/bin/pytest
+.venv/bin/pip install ruff && .venv/bin/ruff check .            # the lint check CI runs
 
 # 7. Evaluation (needs OPENAI_API_KEY in .env, see .env.example)
 .venv/bin/python -m src.evaluation.run rank --pilot
@@ -776,6 +806,9 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 ├── config.yaml              # pipeline, retrieval, evaluation, generation and serving settings
 ├── docker-compose.yml       # Qdrant server and the API (localhost only)
 ├── Dockerfile               # API image: CPU-only PyTorch, embedding model baked in
+├── .github/workflows/
+│   ├── ci.yml               # tests, lint and page build on every push
+│   └── docker.yml           # image build when the Docker inputs change
 ├── src/pipeline/
 │   ├── models.py            # Pydantic schemas: RawRecord, Product, Question, Document, EvalQuestion
 │   ├── load.py              # stream + validate raw JSONL
@@ -831,4 +864,4 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · OpenTelemetry · Langfuse · Docker · React · TypeScript · Vite. More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · OpenTelemetry · Langfuse · Docker · React · TypeScript · Vite · GitHub Actions · Ruff. More tools will be added with each feature.

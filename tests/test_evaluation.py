@@ -1,6 +1,3 @@
-import json
-from pathlib import Path
-
 import pytest
 
 from src.evaluation.judge import (
