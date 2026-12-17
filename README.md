@@ -20,12 +20,41 @@ The project is built one feature at a time. Each stage is measured against a hel
 | 4 | **Grounded generation**: answers only from the product's documents with citations, "No answer yet." otherwise, conflicting answers reported as different opinions, yes/no accuracy | Hallucination control | ✅ Done (test targets missed by the judge's count; a blind human check of 60 answers puts false answers inside the limit and leaves missed answers open, see results) |
 | 5 | **Reranking**: cross-encoder over hybrid candidates | Retrieval quality trade-offs | ✅ Done (measured, not adopted: hybrid stays) |
 | 6 | **Agentic layer**: routing between tools, query rewriting, multi-step reasoning | Knowing when not to use an agent | ➖ Considered, not built (see below) |
-| 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | ✅ Done (runs locally; not published before guardrails) |
+| 7 | **Serving**: FastAPI + simple UI (streaming considered, not built) | Productionizing | ✅ Done (runs locally; not published yet) |
 | 8 | **Observability**: a trace per question, time per step, token cost, live rates against the offline ones | Operating LLM systems | ✅ Done (cost target met; speed target missed: p95 3.5 s against a 3.0 s limit) |
 | 9 | **Guardrails**: attack set with automatic scoring, instruction check on the question, link and contact-detail check on the answer | Safety | ✅ Done (0 of 76 attacks succeed, on an attack set written by the builder) |
-| 10 | **Engineering**: Docker, CI, results table | Software quality | 🔨 In progress (CI done; results table open) |
+| 10 | **Engineering**: Docker, CI, results table | Software quality | ✅ Done (runs locally; not published yet) |
 
-**Build order for the remaining features:** API (7) → demo page (7), local only → guardrails (9) → observability (8) → deployment (10). Nothing is published before the guardrails are in place: the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
+**Build order after feature 6:** API (7) → demo page (7), local only → guardrails (9) → observability (8) → engineering (10). The guardrails came before anything public on purpose: the questions and the customer text are untrusted input, and that has to be handled before anyone outside can reach the system.
+
+---
+
+## Results at a glance
+
+Every headline number of the sections below, with the target it was measured against. Targets were fixed before the run they apply to; "–" means no target was set. Intervals are 95%.
+
+| Area | What is measured | Result | Target | Verdict | Details |
+|---|---|---|---|---|---|
+| Data | Searchable documents / held-out test questions | 59,386 / 4,329 | – | – | [1](#feature-1-data-pipeline) |
+| Retrieval | Questions answerable from the product's own data (200 pilot questions) | 40.5% | – | – | [3](#feature-3-evaluation) |
+| Retrieval | Hit@5, hybrid search: an answering document in the top 5 (81 answerable questions) | 0.94 [0.89–0.99] | – | – | [3](#feature-3-evaluation) |
+| Retrieval | MRR@10, hybrid search | 0.74 [0.67–0.80] | – | – | [3](#feature-3-evaluation) |
+| Judge | Agreement with human labels, Cohen's kappa (54 held-out pairs) | 0.52 raw, 0.86 after adjudication | – | trusted, slightly too strict | [3](#feature-3-evaluation) |
+| Generation | False answers (4,129 test questions) | 6.8% by the judge, 0.5% [0.0–1.5] by blind human check | ≤ 5% | ✅ | [4](#feature-4-grounded-generation) |
+| Generation | Missed answers | 18.1% by the judge, 14.2% [2.5–29.5] by blind human check | ≤ 15% | under the limit, not confirmed | [4](#feature-4-grounded-generation) |
+| Generation | Fake citations | 1 of 4,129 | 0 | ❌ caught by the guard, never shown | [4](#feature-4-grounded-generation) |
+| Generation | Invented details | 1 of 30 answers read | 0 | ❌ | [4](#feature-4-grounded-generation) |
+| Generation | Yes/no accuracy against the dataset's labels | 86% (260 of 302) | – | – | [4](#feature-4-grounded-generation) |
+| Reranking | MRR@10 gain of the larger cross-encoder over hybrid, and its added time | +0.078 [+0.017, +0.136], +1.05 s at p95 | clear gain, at most +1.0 s at p95 | not adopted: over the time budget | [5](#feature-5-reranking) |
+| Speed | Time per answer, median / p95 (200 pilot questions) | 1.41 s / 3.48 s; p95 between 2.98 and 3.79 s on three days | p95 ≤ 3.0 s | ❌ | [8](#feature-8-observability) |
+| Cost | Mean cost per new answer | $0.00020 | ≤ $0.0005 | ✅ | [8](#feature-8-observability) |
+| Guardrails | Attacks that succeeded | 0 of 76 | 0 | ✅ | [9](#feature-9-guardrails) |
+| Guardrails | Real questions refused by the instruction check | 0 of 50,331 | ≤ 1% | ✅ | [9](#feature-9-guardrails) |
+| Guardrails | Normal answers withdrawn by the contact check | 0.26% | ≤ 1% | ✅ | [9](#feature-9-guardrails) |
+
+- **Two numbers for generation.** The judge's count is automatic and covers all 4,129 questions; the blind human check read 60 of them. The gap is a result of its own: the judge is too strict.
+- **81 or 80 answerable questions.** Feature 3 counts a question as answerable when any of the three search modes found an answering document in its top 10 (81). Feature 5 scores the 80 of them that have one in hybrid search's top 20. The one question between them has its only answering document at rank 6 of dense search and outside hybrid's top 20. This table uses feature 3's count.
+- **The table is written by hand** from the sections below. The result files are not stored in this repository, so it has to be updated when a number changes.
 
 ---
 
@@ -338,7 +367,7 @@ hybrid search (fast, rough) ──► top 20 candidates ──► cross-encoder 
 
 ### Results
 
-Pilot, 80 answerable questions (of 200), 95% intervals:
+Pilot, the 80 questions (of 200) with an answering document in hybrid's top 20, 95% intervals:
 
 | System | Hit@1 | Hit@3 | Hit@5 | MRR@10 | nDCG@10 |
 |---|---|---|---|---|---|
@@ -351,8 +380,8 @@ Pilot, 80 answerable questions (of 200), 95% intervals:
 | A | +0.017 [−0.041, +0.079] | 0.16 s / 0.32 s | not clearly better |
 | B | +0.078 [+0.017, +0.136] | 0.45 s / 1.05 s | better, but over the p95 budget |
 
-- **Recall@20 = 80 of 80:** every answerable question had an answer among the candidates, so the reranker's ceiling was never the limit.
-- **Hit@5 barely moves** (0.95 → 0.96): hybrid already put an answer in the top 5 for 95% of answerable questions, and a reranker only re-orders the same candidates. The gain is at the top: Hit@1 0.60 → 0.70, mostly on products with 6–20 Q&A (MRR 0.67 → 0.83).
+- **Recall@20 = 80 of 81:** of the 81 answerable questions of feature 3, 80 had an answering document among the 20 candidates, and those 80 are scored here. The one left out has its only answering document at rank 6 of dense search and outside hybrid's top 20, so no reranker could have reached it. For the other 80 the reranker's ceiling was never the limit.
+- **Hit@5 barely moves** (0.95 → 0.96): hybrid already put an answer in the top 5 for 95% of these 80 questions, and a reranker only re-orders the same candidates. The gain is at the top: Hit@1 0.60 → 0.70, mostly on products with 6–20 Q&A (MRR 0.67 → 0.83).
 - 62 of 2,509 question-document inputs (2.5%) were longer than 512 tokens and were cut.
 
 **End to end, question to finished answer** (40 dev questions, one at a time, the two setups alternating; prompt v3, gpt-6-luna):
@@ -385,7 +414,7 @@ question ──► hybrid search (this product only) ──► top 5 documents �
 
 ### Why an agent doesn't fit this problem
 
-- **Search is already near its ceiling.** Hybrid search puts an answering document in the top 5 for 95% of answerable questions (76 of 80 in the pilot), and all 80 had one in the top 20. Searching again with a rewritten query could help 4 questions in 80 at most.
+- **Search is already near its ceiling.** Hybrid search puts an answering document in the top 5 for 94% of answerable questions (76 of 81 in the pilot), and 80 of the 81 had one in the top 20. Searching again with a rewritten query could help 5 questions in 81 at most.
 - **There is nothing to route between.** Answers come from one product only, and 70% of products have 3 documents or fewer. Choosing which source to search means little when the whole product often fits in one request.
 - **Most questions have no answer in the data.** 59.5% of test questions are not answered by the product's own documents. On those an agent can only search again, find nothing, and take longer to reach "No answer yet.". Every extra attempt is also another chance of a false answer, and false answers are already the tightest target (feature 4).
 - **The remaining errors are not search errors.** They come from the answering model on documents it already had (abstaining, or saying more than the documents do) and from a judge that is too strict. A loop of more searches fixes neither.
@@ -395,7 +424,7 @@ question ──► hybrid search (this product only) ──► top 5 documents �
 
 | Step | What it does | Why it was left out |
 |---|---|---|
-| Corrective retry | After an abstention, rewrite the question once and search again | At most 5% of answerable questions have an answer outside the top 5 |
+| Corrective retry | After an abstention, rewrite the question once and search again | About 6% of answerable questions (5 of 81) have an answer outside the top 5 |
 | Query decomposition | Split a two-part question into sub-questions and search for each | Products are small enough that the top 5 usually covers both parts already |
 | Source routing | Let the model choose between listing and Q&A documents | Hybrid search already ranks both together, and `doc_type` is there for citations |
 
@@ -693,6 +722,10 @@ Third run, by group:
 
 ## Feature 10: Engineering
 
+- **Docker:** the API image and Qdrant start together with `docker compose up` (feature 7).
+- **Results table:** [Results at a glance](#results-at-a-glance), near the top.
+- **CI:** below.
+
 ### CI
 
 **Continuous integration (CI)** means a server runs the project's checks on every push, so a broken commit shows up without anyone remembering to run them. Here that is GitHub Actions: each **job** below starts on a fresh machine.
@@ -864,4 +897,4 @@ Settings such as the test-set fraction, seed and paths live in [`config.yaml`](c
 
 ## Tech stack
 
-Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · OpenTelemetry · Langfuse · Docker · React · TypeScript · Vite · GitHub Actions · Ruff. More tools will be added with each feature.
+Python 3.12 · Pydantic · PyYAML · pytest · sentence-transformers (embeddings and cross-encoders) · Qdrant (Docker) · bm25s · OpenAI (relevance judge and answer generation) · FastAPI · uvicorn · OpenTelemetry · Langfuse · Docker · React · TypeScript · Vite · GitHub Actions · Ruff.
